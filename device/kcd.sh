@@ -122,7 +122,10 @@ status() {
     up=$(cut -d. -f1 /proc/uptime)
     mem=$(awk '/MemTotal/{t=$2}/MemAvailable/{a=$2}END{printf "%d/%d",(t-a)/1024,t/1024}' /proc/meminfo)
     disk=$(df -h /home | tail -n 1 | awk '{print $(NF-3)" used, "$(NF-2)" free"}')
-    bat=$(cat /sys/class/power_supply/*/capacity 2>/dev/null | sed -n 1p)
+    # the markers have batteries too (type Wireless), and their names come first
+    bat=$(for d in /sys/class/power_supply/*; do
+              [ "$(cat "$d/type" 2>/dev/null)" = Battery ] && cat "$d/capacity" 2>/dev/null
+          done | sed -n 1p)
     ips=$(ip -4 addr | awk '/^[0-9]+:/{i=$2} /inet /{print i" "$2}' | grep -v '^lo' | tr '\n' ' ')
     xovi=off; mount | grep -q 'xochitl.service.d' && xovi=on
     sw=$(systemctl is-active dropbear-wlan.socket); su=$(systemctl is-active dropbear-usb0.socket)
