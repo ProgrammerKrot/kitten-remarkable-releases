@@ -1,0 +1,561 @@
+"""Use the SmartKitten app as a person would, in a real Qt window (offscreen).
+
+The app talks to the real device/kcd.sh and sk-api.sh, run by a POSIX shell, and those talk TLS to a stand-in
+SmartKitten on this computer. Nothing here reaches the real site or a tablet. Windows needs Git for Windows.
+
+    .venv\\Scripts\\python tests/test_smartkitten.py [folder for screenshots]
+
+The three parts (account, documents, drawing) run at the same time, each with its own window and servers.
+"""
+import json
+import os
+import re
+import shutil
+import socket
+import socketserver
+import ssl
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+if os.name == "nt":
+    os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
+from PySide6.QtCore import QEventLoop, QPoint, QPointF, Qt, QTimer, QUrl  # noqa: E402
+from PySide6.QtGui import QGuiApplication, QInputDevice, QPointingDevice, QTabletEvent  # noqa: E402
+from PySide6.QtQuick import QQuickView  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+PASSWORD = "stub-only-pass"
+PARTS = ("account", "documents", "drawing")
+LIBRARY = {
+    "": [("CollectionType", "f1", "Lectures", ""), ("DocumentType", "n1", "Meeting notes", "notebook"),
+         ("DocumentType", "p1", "Paper.pdf", "pdf")],
+    "f1": [("DocumentType", "n2", "Лекция 1", "notebook"), ("CollectionType", "f2", "Old", "")],
+    "f2": [("DocumentType", "n3", "Week: 1/2", "notebook")],
+}
+
+
+class Kitten:
+    """What the web app's backend does with the same requests."""
+
+    def __init__(self):
+        self.access, self.refresh, self.serial, self.seen, self.refreshes = None, None, 0, [], 0
+        self.fail_upload = 0
+        self.filenames = []
+        self.assets, self.documents, self.versions, self.tablets = {}, [], [], []
+        self.projects = [
+            {"id": 7, "name": "Biology seminar", "space_type": "personal", "archived_at": None, "updated_at": "2026-12-01T10:00:00Z"},
+            {"id": 8, "name": "Team", "space_type": "shared", "archived_at": None, "updated_at": "2026-12-02T10:00:00Z"},
+            {"id": 9, "name": "Archived", "space_type": "personal", "archived_at": "2026-01-01", "updated_at": "2026-01-01"}]
+        self.add("playground/Photosynthesis.pdf", b"%PDF-1.4 old")
+        self.add("Notes/todo.md", "Привет, plan\nsecond line".encode())
+        self.add("links.tr", b"{}")
+        self.add("Empty/.folder", b"")
+
+    def add(self, title, data):
+        self.serial += 1
+        self.assets[f"a{self.serial}"] = data
+        self.documents.append({"id": f"d{self.serial}", "project_id": 7, "title": title, "source_asset_id": f"a{self.serial}",
+                               "source_size_bytes": len(data), "updated_at": "2026-12-03T09:00:00Z"})
+        return self.documents[-1]
+
+    def tokens(self):
+        self.serial += 1
+        self.access, self.refresh = f"acc.{self.serial}.x", f"ref-{self.serial}"
+        return {"access_token": self.access, "refresh_token": self.refresh, "token_type": "bearer", "expires_in": 1800}
+
+    def answer(self, method, path, headers, body):
+        self.seen.append((method, path))
+        if path == "/api/v2/account/auth/login":
+            data = json.loads(body)
+            assert data["identifier"] == data["username"] and set(data) == {"identifier", "username", "password", "remember_me"}
+            return (200, self.tokens()) if data["password"] == PASSWORD else (401, {"detail": "Invalid credentials"})
+        if path == "/api/v2/account/auth/refresh":
+            self.refreshes += 1
+            if json.loads(body)["refresh_token"] != self.refresh:
+                return 401, {"detail": "reused"}
+            return 200, self.tokens()
+        if not self.access or headers.get("Authorization") != f"Bearer {self.access}":
+            return 401, {"detail": "expired"}
+        if path == "/remarkable-api/remarkable/pdf/tablets/mine" and method == "GET":
+            return 200, {"items": self.tablets, "count": len(self.tablets)}
+        if path == "/api/v2/document/files/upload":
+            if self.fail_upload:
+                self.fail_upload -= 1
+                return 413, {"detail": "Project storage is full"}
+            boundary = re.search(r"boundary=(.+)", headers["Content-Type"])[1].encode()
+            fields = {}
+            for part in body.split(b"--" + boundary)[1:-1]:
+                head, data = part[2:-2].split(b"\r\n\r\n", 1)
+                fields[re.search(rb' name="([^"]+)"', head)[1].decode()] = data
+                if b"filename=" in head:
+                    self.filenames.append(re.search(rb'filename="([^"]+)"', head)[1].decode())
+            assert fields["create_document"] == b"false" and fields["asset_kind"] == b"source" and fields["project_id"] == b"7"
+            self.serial += 1
+            self.assets[f"a{self.serial}"] = fields["file"]
+            return 200, {"id": f"a{self.serial}", "size_bytes": len(fields["file"])}
+        data = json.loads(body or b"{}")
+        if path == "/api/v2/account/users/get-current":
+            return 200, {"user_id": 5, "username": "kitty", "email": "kitty@example.com"}
+        if path == "/api/v2/project/find":
+            return 200, {"items": self.projects, "count": 3}
+        if path == "/api/v2/document/documents/list":
+            return 200, {"items": [d for d in self.documents if d["project_id"] == data["project_id"]], "count": 0}
+        if path == "/api/v2/document/files/check-upload":
+            return 404, {"detail": "Not Found"}  # like an older backend
+        if path == "/api/v2/document/documents/create-from-file":
+            assert data["document_type"] == "pdf"
+            made = self.add(data["title"], self.assets[data["asset_id"]])
+            made["source_asset_id"] = data["asset_id"]
+            return 200, made
+        if path == "/api/v2/document/versions/create":
+            self.versions.append((data["document_id"], self.assets[data["source_asset_id"]]))
+            return 200, {"id": "v1"}
+        if path == "/api/v2/document/files/download":
+            return 200, self.assets[data["asset_id"]]
+        if path == "/remarkable-api/remarkable/pdf/tablets/connect":
+            self.tablets.append({"device_name": "rm", "handle": data["handle"]})
+            return 200, self.tablets[-1]
+        return 404, {"detail": "Not Found"}
+
+
+class Site(BaseHTTPRequestHandler):
+    kitten = None
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        try:
+            code, reply = self.kitten.answer(self.command, self.path, self.headers, body)
+        except Exception as error:  # a wrong request must be seen by the test
+            code, reply = 500, {"detail": repr(error)}
+            print("stand-in:", repr(error), file=sys.stderr)
+        data = reply if isinstance(reply, bytes) else json.dumps(reply).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/octet-stream" if isinstance(reply, bytes) else "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    do_GET = do_POST
+
+    def log_message(self, *args):
+        pass
+
+
+def posix(path):
+    text = Path(path).as_posix()
+    return f"/{text[0].lower()}{text[2:]}" if text[1:2] == ":" else text
+
+
+def find_shell():
+    # not dash: like the tablet's BusyBox, kcd.sh needs printf to know \x20
+    if os.name != "nt":
+        return shutil.which("busybox") or shutil.which("bash") or shutil.which("sh")
+    git = Path(subprocess.run(["git", "--exec-path"], capture_output=True, text=True, check=True).stdout.strip())
+    found = next((str(p / "usr/bin/sh.exe") for p in git.parents if (p / "usr/bin/sh.exe").is_file()), None)
+    return found or sys.exit("no POSIX shell found: install Git for Windows")
+
+
+class Tablet(socketserver.BaseRequestHandler):
+    """systemd's part: one kcd.sh per connection, the socket on its stdin and stdout."""
+
+    def handle(self):
+        data = b""
+        while b"\r\n\r\n" not in data:
+            piece = self.request.recv(65536)
+            if not piece:
+                return
+            data += piece
+        head, body = data.split(b"\r\n\r\n", 1)
+        size = re.search(rb"content-length: *(\d+)", head, re.I)
+        while size and len(body) < int(size[1]):
+            body += self.request.recv(65536)
+        out = subprocess.run([*self.server.shell, self.server.script, "local"], input=head + b"\r\n\r\n" + body,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, env=self.server.env)
+        self.request.sendall(out.stdout)
+
+
+class SiteOnIPv6(ThreadingHTTPServer):
+    address_family = socket.AF_INET6
+
+
+class TabletServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = os.name != "nt"
+    daemon_threads = True
+
+
+def start_backends(tmp, kitten, signed_in):
+    run = lambda *cmd: subprocess.run(cmd, check=True, capture_output=True)  # noqa: E731
+    cert, key = tmp / "cert.pem", tmp / "key.pem"
+    run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", str(key), "-out", str(cert), "-days", "2",
+        "-subj", "/CN=localhost", "-addext", "subjectAltName=DNS:localhost")
+    Site.kitten = kitten
+    sites = [ThreadingHTTPServer(("127.0.0.1", 0), Site)]
+    port = sites[0].server_port
+    try:  # localhost may mean either, and a refused connection costs seconds on Windows
+        sites.append(SiteOnIPv6(("::1", port), Site))
+    except OSError:
+        pass
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(cert, key)
+    for site in sites:
+        site.socket = context.wrap_socket(site.socket, server_side=True, do_handshake_on_connect=False)
+        threading.Thread(target=site.serve_forever, daemon=True).start()
+
+    home = tmp / "kittycat"
+    home.mkdir()
+    for name in ("kcd.sh", "sk-api.sh"):
+        shutil.copy(ROOT / "device" / name, home / name)
+    (tmp / "kitten.env").write_text(f"KITTEN_DIRECT_API=https://localhost:{port}/remarkable-api\n", newline="\n")
+    if signed_in:
+        (home / "smartkitten").mkdir()
+        kitten.tokens()
+        (home / "smartkitten/session").write_text(f"server=https://localhost:{port}\naccess={kitten.access}\nrefresh={kitten.refresh}\n", newline="\n")
+    # the tablet's own web interface and importer
+    web = tmp / "web"
+    web.mkdir()
+    for folder, items in LIBRARY.items():
+        (web / f"list-{folder}").write_text(json.dumps([{"Type": t, "ID": i, "VissibleName": n, "fileType": f} for t, i, n, f in items]),
+                                            encoding="utf-8")
+        for kind, ident, _, _ in items:
+            if kind == "DocumentType":
+                (web / f"pdf-{ident}").write_bytes(b"%PDF-1.7 " + ident.encode() + bytes(range(256)) * 40)
+    (home / "wget").write_text(f"""#!/bin/sh
+while [ $# -gt 1 ]; do case $1 in -O) out=$2; shift;; esac; shift; done
+case $1 in */documents/*) f=list-${{1##*/}};; */download/*) f=${{1%/pdf}}; f=pdf-${{f##*/}};; esac
+[ -f "{posix(web)}/$f" ] || exit 1
+if [ "$out" = - ]; then cat "{posix(web)}/$f"; else cat "{posix(web)}/$f" > "$out"; fi
+""", newline="\n")
+    (home / "kc-import.sh").write_text(f'#!/bin/sh\ncp "$1" "{posix(web)}/imported.pdf"; echo "$(basename "$1")" > "{posix(web)}/imported"\n', newline="\n")
+    for script in home.iterdir():
+        script.chmod(0o755)
+
+    tablet = TabletServer(("127.0.0.1", 0), Tablet)
+    shell = find_shell()
+    tablet.shell = [shell, "sh"] if shell.endswith("busybox") else [shell]
+    tablet.script = posix(home / "kcd.sh")
+    tablet.env = dict(os.environ, KC_HOME=posix(home), KC_TMP=posix(tmp / "t"), SK_RAM=posix(tmp / "ram"),
+                      KITTEN_ENV=posix(tmp / "kitten.env"), SSL_CERT_FILE=posix(cert), KC_WEB="http://stub")
+    threading.Thread(target=tablet.serve_forever, daemon=True).start()
+    # the app as it is, except for the port
+    shutil.copytree(ROOT / "apps/smartkitten/ui", tmp / "ui")
+    api = (tmp / "ui/Kitten.js").read_text(encoding="utf-8")
+    assert "127.0.0.1:8750" in api
+    (tmp / "ui/Kitten.js").write_text(api.replace("127.0.0.1:8750", f"127.0.0.1:{tablet.server_address[1]}"), encoding="utf-8")
+    return home / "smartkitten", web
+
+
+def main():
+    args = sys.argv[1:]
+    if not (args and args[0] in PARTS):
+        runs = [subprocess.Popen([sys.executable, __file__, part, *args]) for part in PARTS]
+        if any([run.wait() for run in runs]):
+            sys.exit("SmartKitten test failed")
+        print("SmartKitten test passed")
+        return
+    tmp = Path(tempfile.mkdtemp(prefix="smartkitten-test-"))
+    kitten = Kitten()
+    try:
+        walk(tmp, kitten, Path(args[1]) if len(args) > 1 else None, args[0])
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def walk(tmp, kitten, shots, part):
+    store, web = start_backends(tmp, kitten, part != "account")
+    app = QGuiApplication(sys.argv[:1])  # noqa: F841
+    # AppLoad provides this module on the tablet
+    module = tmp / "qml/net/asivery/ApploadUtils"
+    module.mkdir(parents=True)
+    (module / "qmldir").write_text("module net.asivery.ApploadUtils\nDisplayMethodArea 1.0 DisplayMethodArea.qml\n")
+    (module / "DisplayMethodArea.qml").write_text(
+        "import QtQuick\nItem { enum Method { UFast, Fast, Animate, Content, UI }\n property int displayMethod: 3 }\n")
+    view, problems = QQuickView(), []
+    view.engine().addImportPath(str(tmp / "qml"))
+    view.engine().warnings.connect(lambda ws: problems.extend(w.toString() for w in ws))
+    view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+    view.resize(810, 1080)
+    view.setSource(QUrl.fromLocalFile(str(tmp / "ui/main.qml")))
+    if view.status() != QQuickView.Status.Ready:
+        sys.exit("main.qml does not load:\n" + "\n".join(e.toString() for e in view.errors()))
+    view.show()
+    root = view.rootObject()
+
+    def get(name):
+        value = root.property(name)
+        return value.toVariant() if hasattr(value, "toVariant") else value
+
+    def pause(ms):
+        loop = QEventLoop()
+        QTimer.singleShot(ms, loop.quit)
+        loop.exec()
+
+    def until(what, test, seconds=40):
+        end = time.time() + seconds
+        while not test():
+            assert time.time() < end, f"{what}: page={get('page')} note={get('note')!r} problems={problems}"
+            pause(50)
+
+    def shot(name):
+        pause(120)
+        if shots:
+            shots.mkdir(parents=True, exist_ok=True)
+            view.grabWindow().save(str(shots / f"{name}.png"))
+
+    def tap(text, nth=0):
+        """Tap what shows this text, like a finger would."""
+        found = []
+
+        def look(item):
+            if not item.isVisible():
+                return
+            if item.property("text") == text:
+                found.append(item)
+            for child in item.childItems():
+                look(child)
+        look(root)
+        if len(found) <= nth:
+            shot("failed")
+            raise AssertionError(f"nothing says {text!r} on {get('page')}: {get('note')} {problems}")
+        item = found[nth]
+        at = item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+        pause(60)
+
+    def titles():
+        return sorted(d["title"] for d in kitten.documents)
+
+    def ready():
+        return get("note") == ""
+
+    session = store / "session"
+
+    def account():
+        # ---- sign in
+        until("sign-in page", lambda: get("page") == "login")
+        shot("1-login")
+        tap("you@example.com")
+        for key in "kitty@example.com":
+            tap(key)
+        assert get("email") == "kitty@example.com", get("email")
+        tap("Next")
+        root.setProperty("password", "wrong")
+        shot("2-keyboard")
+        tap("Log in", 1)
+        until("wrong password", lambda: get("bad"))
+        assert get("note") == "Email or password is incorrect." and get("password") == ""
+        root.setProperty("password", PASSWORD)
+        root.signIn()
+        until("projects", lambda: get("page") == "projects" and ready())
+        assert f"access={kitten.access}" in session.read_text() and get("user")["username"] == "kitty"
+        left = [p for p in tmp.rglob("*") if p.is_file() and PASSWORD.encode() in p.read_bytes()]
+        assert not left, f"the password was written to {left}"
+        pause(200)
+        shot("3-projects")
+        assert [p["id"] for p in get("projects")] == [7, 8]
+
+        tap("Biology seminar")
+        until("library", lambda: get("page") == "tablet" and len(get("library") or []) == 3)
+        # ---- account
+        root.go("account")
+        root.setProperty("session", {"signedIn": True, "server": "localhost", "handle": "amber_fox_42"})
+        until("tablets", lambda: get("myTablets") is not None)
+        shot("12-account")
+        tap("Connect this tablet")
+        until("connected", lambda: get("connected"))
+        # a session that the server no longer accepts ends on the sign-in page, not in a loop
+        kitten.access = kitten.refresh = "revoked"
+        root.go("files")
+        until("signed out", lambda: get("page") == "login")
+        assert get("note") == "Please sign in again." and not session.exists()
+        # not remembered: nothing on the disk
+        root.setProperty("remember", False)
+        root.setProperty("password", PASSWORD)
+        root.signIn()
+        until("signed in again", lambda: get("page") == "tablet" and get("library"))
+        assert not session.exists() and (tmp / "ram/session").exists()
+        assert get("project")["id"] == 7, "the project was forgotten"
+        root.signOut()
+        until("logged out", lambda: get("page") == "login")
+        assert not (tmp / "ram/session").exists()
+
+    def documents():
+        until("projects", lambda: get("page") == "projects" and ready() and get("projects"))
+        # ---- this tablet's documents, a folder included, with a token that has run out on the way
+        tap("Biology seminar")
+        until("library", lambda: get("page") == "tablet" and len(get("library") or []) == 3)
+        shot("4-tablet")
+        tap("Select all")
+        kitten.access = "expired"
+        shot("5-picked")
+        tap("Upload 3")
+        until("documents sent", lambda: not get("sending"), 120)
+        assert get("note") == "4 of 4 sent to Biology seminar.", get("note")
+        assert kitten.refreshes == 1 and f"access={kitten.access}" in session.read_text()
+        for title in ("playground/Meeting notes.pdf", "playground/Paper.pdf", "playground/Lectures/Лекция 1.pdf", "playground/Lectures/Old/Week 1 2.pdf"):
+            assert title in titles(), titles()
+        sent = next(d for d in kitten.documents if d["title"].endswith("Лекция 1.pdf"))
+        assert kitten.assets[sent["source_asset_id"]] == (web / "pdf-n2").read_bytes(), "the file changed on the way"
+        assert "Лекция 1.pdf" in kitten.filenames, kitten.filenames
+        shot("6-sent")
+        # the same notebook again: a new version, not a second file ; then a refusal by the server
+        count = len(kitten.documents)
+        tap("Meeting notes")
+        tap("Upload 1")
+        until("second version", lambda: not get("sending"))
+        assert len(kitten.documents) == count and len(kitten.versions) == 1, titles()
+        kitten.fail_upload = 1
+        tap("Paper.pdf")
+        tap("Upload 1")
+        until("refusal", lambda: not get("sending"))
+        assert get("bad") and "Project storage is full" in get("note"), get("note")
+
+        # ---- project files
+        tap("Project")
+        until("files", lambda: len(get("documents") or []) == len(kitten.documents))
+        assert [e["name"] for e in get("entries")] == ["Empty", "Notes", "playground"], get("entries")
+        shot("7-files")
+        tap("Notes")
+        tap("todo.md")
+        tap("Read")
+        until("text", lambda: get("readerKind") == "text")
+        assert list(get("readerPages")) == ["Привет, plan", "second line"]
+        shot("8-text")
+        tap("Back", 1)
+        tap("Back")
+        tap("playground")
+        tap("Photosynthesis.pdf")
+        shot("9-chosen")
+        tap("Put on this tablet")
+        until("import", lambda: "library" in get("note"))
+        assert (web / "imported").read_text().strip() == "Photosynthesis.pdf" and (web / "imported.pdf").read_bytes() == b"%PDF-1.4 old"
+
+    def drawing():
+        until("projects", lambda: get("page") == "projects" and ready() and get("projects"))
+        tap("Biology seminar")
+        until("library", lambda: get("page") == "tablet" and len(get("library") or []) == 3)
+        # ---- drawing
+        tap("Draw", 0)
+        until("drawing page", lambda: get("page") in ("sheet", "drawings"))
+        if get("page") == "drawings":
+            tap("New drawing")
+        until("sheet", lambda: get("page") == "sheet")
+        sheet = next(i for i in walk_items(root) if i.metaObject().className().startswith("Sheet_"))
+        strokes = lambda: (lambda v: v.toVariant() if hasattr(v, "toVariant") else v)(sheet.property("strokes"))  # noqa: E731
+        origin = sheet.mapToScene(QPointF(0, 0))
+        spot = lambda x, y: QPoint(round(origin.x() + x), round(origin.y() + y))  # noqa: E731
+
+        def drag(points):
+            QTest.mousePress(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot(*points[0]))
+            for p in points[1:]:
+                QTest.mouseMove(view, spot(*p))
+            QTest.mouseRelease(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot(*points[-1]))
+            pause(60)
+
+        def pixel(x, y):
+            return view.grabWindow().pixelColor(spot(x, y))
+
+        drag([(100, 100), (200, 150), (300, 200), (400, 250)])
+        assert len(strokes()) == 1 and len(strokes()[0]["points"]) == 12, strokes()
+        assert pixel(200, 150).lightness() < 100, "the line is not on the screen"
+        # the palm rests on the screen: nothing appears
+        finger = QTest.createTouchDevice()
+        QTest.touchEvent(view, finger).press(0, spot(150, 400)).commit()
+        QTest.touchEvent(view, finger).move(0, spot(300, 420)).commit()
+        QTest.touchEvent(view, finger).release(0, spot(300, 420)).commit()
+        pause(60)
+        assert len(strokes()) == 1, "a finger drew"
+        # a real pen: pressure makes the line wider
+        stylus = QPointingDevice("pen", 77, QInputDevice.DeviceType.Stylus, QPointingDevice.PointerType.Pen,
+                                 QInputDevice.Capability.Position | QInputDevice.Capability.Pressure, 1, 1)
+        def pen(kind, x, y, force):  # noqa: E306
+            p = QPointF(spot(x, y))
+            buttons = Qt.MouseButton.NoButton if kind == QTabletEvent.Type.TabletRelease else Qt.MouseButton.LeftButton
+            button = Qt.MouseButton.NoButton if kind == QTabletEvent.Type.TabletMove else Qt.MouseButton.LeftButton
+            event = QTabletEvent(kind, stylus, p, p, force, 0, 0, 0, 0, 0, Qt.KeyboardModifier.NoModifier, button, buttons)
+            QGuiApplication.sendEvent(view, event)
+        pen(QTabletEvent.Type.TabletPress, 100, 300, 0.1)
+        pen(QTabletEvent.Type.TabletMove, 200, 300, 0.5)
+        pen(QTabletEvent.Type.TabletMove, 300, 300, 1.0)
+        pen(QTabletEvent.Type.TabletRelease, 300, 300, 0)
+        pause(60)
+        assert len(strokes()) == 2, "the pen does not draw"
+        widths = strokes()[1]["points"][2::3]
+        assert widths[0] < widths[1] < widths[2], widths
+        sheet.setProperty("tool", "marker")
+        sheet.setProperty("ink", "#ffe14d")
+        drag([(80, 300), (320, 300), (80, 300)])
+        assert pixel(200, 300).lightness() < 110, "the marker hides the line under it"
+        assert pixel(200, 305).name() == "#ffe14d", pixel(200, 305).name()
+        shot("10-sheet")
+        sheet.setProperty("tool", "eraser")
+        drag([(200, 140), (200, 160)])
+        assert len(strokes()) == 2 and pixel(200, 150).lightness() > 240, "the eraser left the line"
+        sheet.undo()
+        pause(60)
+        assert len(strokes()) == 3 and pixel(200, 150).lightness() < 100, "undo did not bring the line back"
+
+        count = len(kitten.documents)
+        tap("Upload")
+        until("drawing sent", lambda: str(get("note")).startswith("Sent:"))
+        assert len(kitten.documents) == count + 1
+        made = kitten.documents[-1]
+        pdf = kitten.assets[made["source_asset_id"]]
+        assert re.fullmatch(r"playground/Drawing [\d-]+ [\d.]+\.pdf", made["title"]) and kitten.filenames[-1] == made["title"].split("/")[1], (made["title"], kitten.filenames)
+        check_pdf(pdf, 1)
+        if shots:
+            (shots / "drawing.pdf").write_bytes(pdf)
+        until("drawing kept", lambda: not get("unsaved"))
+        metas = list((store / "drawings").glob("d*.meta"))
+        assert len(metas) == 1 and json.loads(metas[0].read_text(encoding="utf-8"))["documentId"] == made["id"]
+        # draw more, leave, come back: it is still there, and the next upload is a version of the same file
+        sheet.setProperty("tool", "pen")
+        drag([(100, 500), (300, 520)])
+        root.setProperty("page", "sheet")
+        root.keepDrawing(None)
+        until("saved", lambda: not get("unsaved"))
+        root.go("drawings")
+        until("list", lambda: len(get("drawings") or []) == 1)
+        shot("11-drawings")
+        tap(json.loads(metas[0].read_text(encoding="utf-8"))["name"])
+        until("reopened", lambda: get("page") == "sheet" and len(strokes()) == 4)
+        versions = len(kitten.versions)
+        tap("Upload")
+        until("new version", lambda: len(kitten.versions) == versions + 1 and not get("busy"))
+        assert kitten.versions[-1][0] == made["id"] and len(kitten.documents) == count + 1
+        until("kept again", lambda: not get("unsaved"))
+
+    {"account": account, "documents": documents, "drawing": drawing}[part]()
+    ours = [p for p in problems if "/ui/" in p]
+    if ours:
+        sys.exit("QML warnings:\n" + "\n".join(dict.fromkeys(ours)))
+    print(f"{part}: ok, {len(kitten.seen)} requests to the stand-in")
+
+
+def walk_items(item):
+    yield item
+    for child in item.childItems():
+        yield from walk_items(child)
+
+
+def check_pdf(data, pages):
+    data.decode("ascii")
+    start = int(re.search(rb"startxref\n(\d+)\n%%EOF\n$", data)[1])
+    assert data[start:start + 4] == b"xref"
+    offsets = re.findall(rb"(\d{10}) 00000 n ", data)
+    for number, at in enumerate(offsets, 1):
+        assert data[int(at):].startswith(b"%d 0 obj" % number), f"object {number}"
+    assert data.count(b"/Type /Page ") == pages
+    for size, body in re.findall(rb"/Length (\d+) >>\nstream\n(.*?)endstream", data, re.S):
+        assert int(size) == len(body)
+
+
+if __name__ == "__main__":
+    main()

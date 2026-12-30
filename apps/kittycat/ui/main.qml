@@ -177,7 +177,7 @@ Rectangle {
         Btn { anchors { left: parent.left; leftMargin: root.u * 2; verticalCenter: parent.verticalCenter } label: page === "home" ? "Close" : "< Back"; onTapped: root.back() }
         Text {
             anchors.centerIn: parent
-            text: ({ home: "KittyCat", files: "Files", view: "Viewer", docs: "Documents", term: "Terminal", web: "Browser", ai: "Assistant (offline)", kitten: "SmartKitten", tasks: "Tasks", shots: "Screenshots", logs: "Logs", screen: "Screen", net: "Network", ext: "Extensions", sys: "System", upd: "Update" })[page]
+            text: ({ home: "KittyCat", files: "Files", view: "Viewer", docs: "Documents", term: "Terminal", web: "Browser", ai: "Assistant (offline)", kitten: "Send to Kitten", tasks: "Tasks", shots: "Screenshots", logs: "Logs", screen: "Screen", net: "Network", ext: "Extensions", sys: "System", upd: "Update" })[page]
             font { pixelSize: root.u * 3.4; bold: true }
         }
         Text {
@@ -219,7 +219,7 @@ Rectangle {
                     { id: "term", name: "Terminal", g: ">_" },
                     { id: "web", name: "Browser", g: "www" },
                     { id: "ai", name: "Assistant", g: "AI" },
-                    { id: "kitten", name: "SmartKitten", g: "=^.^=" },
+                    { id: "kitten", name: "Send to Kitten", g: "=^.^=" },
                     { id: "tasks", name: "Tasks", g: "%" },
                     { id: "shots", name: "Screenshots", g: "[o]" },
                     { id: "logs", name: "Logs", g: "log" },

@@ -1,7 +1,7 @@
 # Kitten Remarkable: tablet releases
 
-What runs on a reMarkable Paper Pro (OS 3.28-3.29, developer mode, xovi + AppLoad): the **KittyCat** menu and
-**Send to Kitten**. The tablet installs new versions itself, over Wi-Fi: **KittyCat > Update**. No cable, no reboot.
+What runs on a reMarkable Paper Pro (OS 3.28-3.29, developer mode, xovi + AppLoad): the **KittyCat** menu,
+the **SmartKitten** app and **Send to Kitten**. The tablet installs new versions itself, over Wi-Fi: **KittyCat > Update**. No cable, no reboot.
 
 ## Shipping an update
 
@@ -12,7 +12,9 @@ Change the files here, commit and push to `main`, then:
 ```
 
 Without `--publish` it only builds into `dist/`. Every build first opens the menu in a real Qt window and
-walks through the Update page (`tests/test_ui.py`), because a menu that does not load has no Update button.
+walks through the Update page (`tests/test_ui.py`), because a menu that does not load has no Update button. Then it
+uses the SmartKitten app from sign-in to upload (`tests/test_smartkitten.py`) against a stand-in server on this
+computer; on Windows this needs Git for Windows.
 
 First time on a computer: `python -m venv .venv` and `.venv\Scripts\pip install PySide6-Essentials`; `gh` and `openssl`
 must be installed, and the signing key must be in `~/.ssh/kitten_remarkable_update.private.pem`.
@@ -21,7 +23,8 @@ must be installed, and the signing key must be in `~/.ssh/kitten_remarkable_upda
 
 | Changed | Effect on the tablet |
 |---|---|
-| Menu, scripts | close KittyCat and open it again |
+| Menu, SmartKitten app, scripts | close the app and open it again |
+| An app that was not there before | also tap Reload in AppLoad, with all apps closed, to see its tile |
 | `kitten-send.qmd` | the reMarkable UI restarts, the screen is blank for a moment |
 
 ## How it is kept safe
@@ -35,12 +38,29 @@ must be installed, and the signing key must be in `~/.ssh/kitten_remarkable_upda
 Not covered: a reMarkable OS update turns xovi off, and the menu with it. Run `tablet-send/install.sh` from the
 Kitten-Remarkable repo over USB, as before.
 
+## The SmartKitten app
+
+A tile of its own next to KittyCat. You sign in to your SmartKitten account and work with your projects:
+
+- **Tablet**: tick notebooks, PDFs or whole folders of this tablet and upload them to the project as PDF. The same
+  document sent again becomes a new version of the same file. Needs Settings > Storage > USB web interface.
+- **Project**: the project's files. Read notes, view pictures, put a PDF or EPUB on this tablet.
+- **Draw**: pen, marker, eraser, pages. Drawings stay on the tablet and go to the project as a vector PDF.
+- **Account**: connect this tablet to the account, log out.
+
+It sends the same requests as the web app, through `device/sk-api.sh`, which allows only those. The password is never
+stored. The tokens are in `/home/root/kittycat/smartkitten/session` (root only), or in memory without "Remember me".
+The server is the site of `KITTEN_DIRECT_API` in `/home/root/kitten.env`, `https://smartkitten.net` without it.
+Google sign-in, the board and the AI chat are only on the website.
+
+Icons: `tools/make_icons.py`; it also writes `application.qrc`, so run it after adding a file to `apps/smartkitten/ui`.
+
 ## Layout
 
 | Path | On the tablet, in `/home/root` |
 |---|---|
-| `apps/kittycat` | `xovi/exthome/appload/kittycat` |
-| `device` | `kittycat` (`kc-update.sh` is the updater, `kcd.sh` the menu's local API) |
+| `apps/kittycat`, `apps/smartkitten` | `xovi/exthome/appload/...` |
+| `device` | `kittycat` (`kc-update.sh` is the updater, `kcd.sh` the menu's local API, `sk-api.sh` its SmartKitten part) |
 | `tablet-send` | Send to Kitten: scripts and the menu entry |
 | `xovi-hooks` | `xovi/scripts/post-start` |
 

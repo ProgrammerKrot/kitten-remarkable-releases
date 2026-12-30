@@ -10,9 +10,9 @@
 # Screen endpoints:  /stream (viewer page)  /screen.bmp (gzip, any browser/img tag)  /screen.raw.gz  /fbinfo
 # Library endpoints: /docs  /docs/pdf?id=  /docs/upload?name=  (POST body = the file)
 MODE=${1:-local}
-KC=/home/root/kittycat
-WEB=http://10.11.99.1
-TMP=/tmp/kc; mkdir -p "$TMP"
+KC=${KC_HOME:-/home/root/kittycat}   # the overrides are for tests
+WEB=${KC_WEB:-http://10.11.99.1}
+TMP=${KC_TMP:-/tmp/kc}; mkdir -p "$TMP"
 PATH=$KC:/home/root/xovi:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # ---------------------------------------------------------------- http helpers
@@ -388,6 +388,10 @@ EOF
         *) deny "400 Bad Request" "unknown action";;
     esac
     json "{\"msg\":\"$(jesc "$(printf '%s' "$r" | tail -n 4)")\"}";;
+
+# ---- SmartKitten app: account, projects, uploads
+/sk/*)  local_only
+    . "$KC/sk-api.sh";;
 
 # ---- self-update from GitHub releases (kc-update.sh)
 /update)    local_only
