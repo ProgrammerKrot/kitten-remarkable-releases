@@ -12,6 +12,7 @@ Rectangle {
     anchors.fill: parent
     color: "white"
 
+    objectName: "kittycat"             // the SmartKitten app closes this menu by it when a notebook opens
     signal close
     function unloading() {}
 
@@ -28,6 +29,7 @@ Rectangle {
     property var st: ({})
 
     CommandExecutor { id: cmd }
+    AppLoadLibrary { id: library }
 
     // ------------------------------------------------------------------ plumbing
     function api(path, cb, body) {
@@ -95,6 +97,18 @@ Rectangle {
     function loadApps() {
         jget("/apps", function (o, e) {
             if (o) apps = o.filter(function (a) { return a.id !== "kittycat"; });
+        });
+    }
+    // AppLoad reads its list of apps when the UI starts, and ignores a launch of an app that is not on it
+    function launch(id, name) {
+        for (var i = 0; i < library.applications.length; i++) if (library.applications[i].id === id) {
+            say("Opening " + name + "...");
+            AppLoadLauncher.launchApplication(id, [], {}, false);
+            return;
+        }
+        guarded("new:" + id, name + " is new. Tap it again to restart the screen once, then open it.", function () {
+            say("Restarting the screen...");
+            jget("/power?act=restart-ui", function (o, e) { if (!o) say("Restart failed: " + e); });
         });
     }
     Component.onCompleted: { refreshStatus(); loadApps(); }
@@ -253,10 +267,8 @@ Rectangle {
                         MouseArea {
                             id: tm; anchors.fill: parent
                             onClicked: {
-                                if (modelData.id.indexOf("app:") === 0) {
-                                    say("Opening " + modelData.name + "...");
-                                    AppLoadLauncher.launchApplication(modelData.id.substring(4), [], [], false);
-                                } else root.go(modelData.id);
+                                if (modelData.id.indexOf("app:") === 0) root.launch(modelData.id.substring(4), modelData.name);
+                                else root.go(modelData.id);
                             }
                         }
                     }

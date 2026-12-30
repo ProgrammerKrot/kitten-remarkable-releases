@@ -11,7 +11,7 @@ from pathlib import Path
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
-from PySide6.QtCore import QObject, QTimer, QUrl, Slot  # noqa: E402
+from PySide6.QtCore import Property, QObject, QTimer, QUrl, Slot  # noqa: E402
 from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtQml import qmlRegisterSingletonType, qmlRegisterType  # noqa: E402
 from PySide6.QtQuick import QQuickView  # noqa: E402
@@ -19,6 +19,8 @@ from PySide6.QtQuick import QQuickView  # noqa: E402
 ROOT = Path(__file__).resolve().parent.parent
 state = {"version": "1.0.0", "latest": "", "notes": "", "state": "", "msg": "", "prev": "no"}
 actions = []
+launched = []
+restarts = []
 
 
 class Api(BaseHTTPRequestHandler):
@@ -30,6 +32,9 @@ class Api(BaseHTTPRequestHandler):
                 state.update(latest="1.0.1", notes="Test notes", state="available", msg="Version 1.0.1 is available")
             elif action == "apply":
                 state.update(version="1.0.1", state="done", msg="Updated to 1.0.1.", prev="yes")
+            reply = {"ok": True}
+        elif self.path == "/power?act=restart-ui":
+            restarts.append(self.path)
             reply = {"ok": True}
         else:
             reply = {"/update": state, "/apps": [], "/ext": [], "/status": {"os": "test", "battery": "50"}}.get(self.path, {})
@@ -50,7 +55,15 @@ class CommandExecutor(QObject):
 
 
 class AppLoadLauncher(QObject):
-    pass
+    @Slot(str, list, "QVariantMap", bool)
+    def launchApplication(self, app, args, env, window):
+        launched.append(app)
+
+
+class AppLoadLibrary(QObject):
+    @Property(list, constant=True)
+    def applications(self):
+        return [{"id": "kittycat"}, {"id": "known"}]
 
 
 def main():
@@ -59,6 +72,7 @@ def main():
     app = QGuiApplication(sys.argv[:1])
     qmlRegisterType(CommandExecutor, "net.asivery.CommandExecutor", 1, 0, "CommandExecutor")
     qmlRegisterSingletonType(AppLoadLauncher, "net.asivery.AppLoad", 1, 0, "AppLoadLauncher")
+    qmlRegisterType(AppLoadLibrary, "net.asivery.AppLoad", 1, 0, "AppLoadLibrary")
     view = QQuickView()
     problems = []
     view.engine().warnings.connect(lambda ws: problems.extend(w.toString() for w in ws))
@@ -99,6 +113,16 @@ def main():
     assert update()["version"] == "1.0.1" and update()["state"] == "done", update()
     shot("upd-done")
     assert actions == ["check", "apply"], actions
+    root.go("home")
+    root.launch("known", "Known app")
+    assert launched == ["known"] and "Opening" in root.property("note")
+    root.launch("fresh", "Fresh app")  # installed after AppLoad read its list
+    wait(200)
+    assert launched == ["known"] and not restarts and "Fresh app is new" in root.property("note")
+    shot("new-app")
+    root.launch("fresh", "Fresh app")
+    wait(500)
+    assert launched == ["known"] and len(restarts) == 1
     ours = [p for p in problems if "main.qml" in p]
     if ours:
         sys.exit("QML warnings:\n" + "\n".join(ours))
