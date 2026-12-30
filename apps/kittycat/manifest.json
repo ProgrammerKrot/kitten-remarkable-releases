@@ -1,0 +1,8 @@
+{
+    "name": "KittyCat",
+    "id": "kittycat",
+    "loadsBackend": false,
+    "entry": "/ui/main.qml",
+    "supportsScaling": true,
+    "canHaveMultipleFrontends": false
+}

@@ -1,0 +1,94 @@
+; Send to Kitten — an entry in the library item menu (long press on a note or PDF,
+; next to Send by email) for xovi on Paper Pro, OS 3.28 and 3.29.
+; The entry runs send_open_document.sh with the selected document's id.
+; It also shows the tablet's @handle from /home/root/kitten-handle (written by
+; kitten-poll.sh), which is what people type in the web to send to this tablet.
+; Reading the file needs QML_XHR_ALLOW_FILE_READ=1, which xovi's service sets.
+
+AFFECT /qml/device/view/navigator/MyFilesMoreFoldout.qml
+    TRAVERSE FoldoutOverlay#root
+        LOCATE BEFORE ALL
+        INSERT {
+            signal sendToKittenClicked
+
+            function kittenHandle() {
+                try {
+                    const request = new XMLHttpRequest();
+                    request.open("GET", "file:///home/root/kitten-handle", false);
+                    request.send();
+                    const handle = (request.responseText || "").trim();
+                    return handle ? "@" + handle : "";
+                } catch (error) {
+                    return "";
+                }
+            }
+        }
+        TRAVERSE ColumnLayout:contentItem
+            LOCATE AFTER ArkControls.FoldoutItem#emailFoldoutItem
+            INSERT {
+                ArkControls.FoldoutItem {
+                    id: kittenFoldoutItem
+                    objectName: "kittenFoldoutItem"
+                    Layout.fillWidth: true
+                    visible: emailFoldoutItem.visible
+                    label: {
+                        const handle = root.kittenHandle();
+                        return handle ? "Send to Kitten · " + handle : "Send to Kitten";
+                    }
+                    iconSource: "qrc:/ark/icons/send"
+                    onClicked: root.sendToKittenClicked()
+                }
+            }
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/navigator/ActionHeader.qml
+    IMPORT net.asivery.CommandExecutor 1.0
+    TRAVERSE HeaderContainer#actionHeader
+        LOCATE BEFORE ALL
+        INSERT {
+            CommandExecutor {
+                id: kittenCmd
+            }
+
+            function kittenHandle() {
+                try {
+                    const request = new XMLHttpRequest();
+                    request.open("GET", "file:///home/root/kitten-handle", false);
+                    request.send();
+                    const handle = (request.responseText || "").trim();
+                    return handle ? "@" + handle : "";
+                } catch (error) {
+                    return "";
+                }
+            }
+
+            function sendToKitten() {
+                const documentId = actionHeader.selection.firstSelectedId();
+                kittenCmd.executeCommand("sh", ["-c", "/home/root/send_open_document.sh " + documentId + " >/tmp/kitten-send.log 2>&1 &"]);
+                const handle = actionHeader.kittenHandle();
+                actionHeader.notificationQueue.enqueue({
+                    "text": handle ? "Sending to Kitten as " + handle : "Sending to Kitten",
+                    "style": Notification.Secondary,
+                });
+                actionHeader.resetActiveButton();
+            }
+        }
+        TRAVERSE Component#moreFoldout > MyFilesMoreFoldout
+            LOCATE AFTER ALL
+            ; A Connections keeps xochitl starting even if the foldout patch above fails.
+            INSERT {
+                id: kittenMoreFoldout
+
+                Connections {
+                    target: kittenMoreFoldout
+                    ignoreUnknownSignals: true
+                    function onSendToKittenClicked() {
+                        actionHeader.sendToKitten();
+                    }
+                }
+            }
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
