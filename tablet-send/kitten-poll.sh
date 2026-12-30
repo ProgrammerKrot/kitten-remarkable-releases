@@ -12,7 +12,7 @@
 # in /home/root/kitten-handle, where the Send to Kitten menu entry reads it.
 #
 # Environment (read from /home/root/kitten.env when present):
-#   KITTEN_DIRECT_API       default https://dev.smartkitten.net/remarkable-api
+#   KITTEN_DIRECT_API       default https://smartkitten.net/remarkable-api
 #   KITTEN_REMARKABLE_API   used when the direct address does not answer
 #   KITTEN_UPLOAD_TOKEN     optional X-Upload-Token
 #   KITTEN_POLL_SECONDS     default 30
@@ -27,7 +27,7 @@ if [ -f /home/root/kitten.env ]; then
     . /home/root/kitten.env
 fi
 
-DIRECT="${KITTEN_DIRECT_API:-https://dev.smartkitten.net/remarkable-api}"
+DIRECT="${KITTEN_DIRECT_API:-https://smartkitten.net/remarkable-api}"
 FALLBACK="${KITTEN_REMARKABLE_API:-}"
 TOKEN="${KITTEN_UPLOAD_TOKEN:-}"
 INTERVAL="${KITTEN_POLL_SECONDS:-30}"

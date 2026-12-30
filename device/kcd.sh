@@ -368,7 +368,7 @@ EOF
 /kitten)    local_only
     h=$(cat /home/root/kitten-handle 2>/dev/null)
     api=$(sed -n 's/^KITTEN_DIRECT_API=//p' /home/root/kitten.env 2>/dev/null | sed -n 1p)
-    [ -n "$api" ] || api="https://dev.smartkitten.net/remarkable-api"
+    [ -n "$api" ] || api="https://smartkitten.net/remarkable-api"
     poll=$(systemctl is-active kitten-poll)
     lg=$(journalctl -u kitten-poll -n 6 --no-pager -o cat 2>/dev/null | tail -n 6)
     boot=off; [ -f /home/root/kittycat/kitten-autostart ] && boot=on
