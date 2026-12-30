@@ -453,6 +453,24 @@ def walk(tmp, kitten, shots, part):
         tap("Biology seminar")
         until("library", lambda: get("page") == "tablet" and len(get("library") or []) == 3)
         shot("4-tablet")
+        # ---- the other projects stay in reach once one is open
+        few = kitten.projects
+        kitten.projects = few + [{"id": 20 + i, "name": n, "space_type": "personal", "archived_at": None, "updated_at": "2026-12-05T10:00:00Z"}
+                                 for i, n in enumerate(["new", "ad", "Study together", "2", "TestPrepMat"])]
+        tap("Projects")
+        until("all projects", lambda: get("page") == "projects" and len(get("projects")) == 7 and ready())
+        pause(100)
+        shown = [i.property("text") for i in walk_items(root) if i.isVisible() and i.property("text")]
+        for name in ("Biology seminar", "new", "ad", "Study together", "2", "TestPrepMat"):
+            assert name in shown, f"{name!r} is not in the list: {shown}"
+        shot("4-projects")
+        tap("TestPrepMat")
+        until("another project", lambda: get("project")["id"] == 24 and get("page") == "tablet" and get("library"))
+        tap("Projects")
+        until("projects again", lambda: get("page") == "projects" and ready())
+        tap("Biology seminar")
+        until("back in the first project", lambda: get("project")["id"] == 7 and get("page") == "tablet" and len(get("library") or []) == 3)
+        kitten.projects = few
         tap("Select all")
         kitten.access = "expired"
         shot("5-picked")
@@ -484,7 +502,7 @@ def walk(tmp, kitten, shots, part):
         assert opened() == ["legacydevice/window/main p1"] and screen.property("appClosed"), opened()
 
         # ---- project files
-        tap("Project")
+        tap("Files")
         until("files", lambda: len(get("documents") or []) == len(kitten.documents))
         assert [e["name"] for e in get("entries")] == ["Empty", "Notes", "playground"], get("entries")
         shot("7-files")
@@ -513,7 +531,7 @@ def walk(tmp, kitten, shots, part):
         project_file = next(d for d in kitten.documents if d["title"].endswith("Photosynthesis.pdf"))
         assert len(kitten.documents) == count and len(kitten.versions) == versions + 1 and kitten.versions[-1][0] == project_file["id"], get("note")
         assert kitten.assets[project_file["source_asset_id"]] == b"%PDF-1.7 with ink"
-        tap("Project")
+        tap("Files")
         until("files again", lambda: not get("documentsLoading"))
         tap("Photosynthesis.pdf")
         until("same copy", lambda: len(opened()) == 3 and not get("busy"))

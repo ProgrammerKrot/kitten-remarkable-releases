@@ -45,7 +45,8 @@ A tile of its own next to KittyCat. You sign in to your SmartKitten account and 
 
 - **Tablet**: tap a document to write on it in reMarkable's own editor. Tick notebooks, PDFs or whole folders of this tablet and upload them to the project as PDF. The same
   document sent again becomes a new version of the same file. Needs Settings > Storage > USB web interface.
-- **Project**: the project's files. Tap a PDF or EPUB to get it on this tablet and write on it; a PDF goes back as a new
+- **Projects**: all your projects; tap one to work in it. The app reopens the last one.
+- **Files**: the project's files. Tap a PDF or EPUB to get it on this tablet and write on it; a PDF goes back as a new
   version of the same file. Tap notes to read them and pictures to view them.
 - **Draw**: starts a notebook in the same editor, and lists what was opened from the app, each with its Upload button.
   `Native.qml` is the only file that calls reMarkable's modules; it follows OS 3.29.

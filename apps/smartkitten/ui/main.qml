@@ -472,6 +472,7 @@ Rectangle {
                 Label { text: "SmartKitten"; font { bold: true; pixelSize: root.u * 2.8 } anchors.verticalCenter: parent.verticalCenter }
                 Rectangle { width: 2; height: root.u * 4; color: root.line; anchors.verticalCenter: parent.verticalCenter }
                 Label { text: project ? project.name : "Choose a project"; width: Math.min(implicitWidth, root.u * 40); color: root.dim; font.bold: true; anchors.verticalCenter: parent.verticalCenter }
+                Pic { name: "right"; width: root.u * 2.6; rotation: 90; anchors.verticalCenter: parent.verticalCenter }
             }
             MouseArea { anchors.fill: parent; onClicked: go("projects") }
         }
@@ -485,7 +486,7 @@ Rectangle {
                 id: tools
                 y: root.u; width: parent.width
                 Repeater {
-                    model: [["tablet", "tablet", "Tablet"], ["files", "folder", "Project"], ["drawings", "pen", "Draw"], ["account", "user", "Account"]]
+                    model: [["projects", "folder", "Projects"], ["files", "file", "Files"], ["tablet", "tablet", "Tablet"], ["drawings", "pen", "Draw"], ["account", "user", "Account"]]
                     delegate: Item {
                         readonly property bool here: page === modelData[0]
                         width: dock.width; height: root.u * 11
@@ -592,7 +593,7 @@ Rectangle {
                         }
                     }
                 }
-                Empty { visible: notebooks.length === 0; title: "Nothing written yet"; hint: "Start a notebook, or tap a document in Tablet or Project to write on it. Then come back here and tap Upload." }
+                Empty { visible: notebooks.length === 0; title: "Nothing written yet"; hint: "Start a notebook, or tap a document in Tablet or Files to write on it. Then come back here and tap Upload." }
             }
 
             // ---- projects
