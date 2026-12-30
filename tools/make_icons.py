@@ -18,7 +18,6 @@ FOLDER = '<path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h4l2 2h6A2.5 2.5 0 0 1 20.5 9.5v7A2
 PDF = '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8l-6-6Zm0 0v6h6M8 13h8M8 17h5"/>'
 NOTE = '<path d="M14 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v9l-7 7Zm0 0v-7h7M7 8h10M7 12h4"/>'
 IMAGE = '<rect x="3" y="4" width="18" height="16" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m4 18 5.5-5 3.5 3 3-2.5 4.5 4"/>'
-UNDO = '<path d="M8 5 4 9l4 4"/><path d="M4 9h10a5.5 5.5 0 0 1 0 11h-3"/>'
 EYE = '<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/>'
 ICONS = {
     "folder": FOLDER, "pdf": PDF, "note": NOTE, "image": IMAGE, "eye": EYE,
@@ -33,10 +32,6 @@ ICONS = {
     "arrow": '<path d="M5 12h14M13 6l6 6-6 6"/>',
     "user": '<circle cx="12" cy="8" r="4"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/>',
     "pen": '<path d="m4 20 1-4.5L16.5 4a2 2 0 0 1 2.8 0l.7.7a2 2 0 0 1 0 2.8L8.5 19 4 20Z"/><path d="m14.5 6 3.5 3.5"/>',
-    "marker": '<path d="m9 14 7-10 5 3.5L14 17.5 9 14Z"/><path d="m9 14-1.5 4 2.5 1.5 4-2"/><path d="M3 21h9"/>',
-    "eraser": '<path d="m4 14.5 9-9a2 2 0 0 1 2.8 0l3.7 3.7a2 2 0 0 1 0 2.8L12 19.5H8.5L4 15.500Z"/><path d="m9 9.500 6.500 6.500M8 19.500h12"/>',
-    "undo": UNDO, "redo": f'<g transform="matrix(-1 0 0 1 24 0)">{UNDO}</g>',
-    "trash": '<path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l1 13h9l1-13M10 11v5.500M14 11v5.500"/>',
     "refresh": '<path d="M19.500 12a7.500 7.500 0 1 1-2.200-5.300L20 9.500"/><path d="M20 4.500v5h-5"/>',
 }
 KINDS = {"folder": "#b8860b", "pdf": "#d0402f", "note": "#6552c9", "image": "#0c9a5e"}

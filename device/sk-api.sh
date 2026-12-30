@@ -8,7 +8,7 @@ SK=$KC/smartkitten
 SK_RAM=${SK_RAM:-/run/smartkitten}
 SK_W=$TMP/sk.$$
 umask 077
-mkdir -p "$SK/drawings" "$SK_RAM" "$SK_W"
+mkdir -p "$SK" "$SK_RAM" "$SK_W"
 trap 'rm -rf "${SK_W:?}"' EXIT
 sk_cr=$(printf '\r')
 
@@ -128,14 +128,11 @@ case $path in
     sk_call $m "$p" application/json "$SK_W/req" 40
     sk_answer;;
 
-/sk/upload) # ?project= &name= ; the file is the POST body, or the library document ?doc=
+/sk/upload) # ?project= &name= &doc= a document of the library
     project=$(q project); sk_num "$project"
     name=$(q name | tr -d '"\\\r\n/'); [ -n "$name" ] || deny "400 Bad Request" "name required"
-    doc=$(q doc)
-    if [ -n "$doc" ]; then
-        sk_id "$doc"
-        wget -q -T 120 -O "$SK_W/file" "$WEB/download/$doc/pdf" 2>/dev/null
-    else body "$SK_W/file"; fi
+    doc=$(q doc); sk_id "$doc"
+    wget -q -T 120 -O "$SK_W/file" "$WEB/download/$doc/pdf" 2>/dev/null
     [ "$(dd if="$SK_W/file" bs=1 count=4 2>/dev/null)" = "%PDF" ] ||
         deny "502 Bad Gateway" "Could not read the PDF. Is the USB web interface on (Settings > Storage)?"
     size=$(sk_size "$SK_W/file")
@@ -168,26 +165,15 @@ case $path in
         *) deny "400 Bad Request" "unknown destination";;
     esac;;
 
-# ---- drawings stay on the tablet too, so nothing is lost without Wi-Fi: ID.json (strokes) and ID.meta (one line of JSON)
-/sk/drawings)
-    items=""
-    for f in $(ls -t "$SK/drawings" 2>/dev/null | grep '\.meta$'); do
-        items="$items${items:+,}{\"id\":\"${f%.meta}\",\"meta\":$(sed -n 1p "$SK/drawings/$f")}"
-    done
-    json "[$items]";;
-/sk/drawing) # GET ?id= ; POST ?id= &part=json|meta ; ?id= &rm=1
-    id=$(q id); sk_id "$id"
-    if [ "$(q rm)" = 1 ]; then rm -f "$SK/drawings/$id.json" "$SK/drawings/$id.meta"; json '{"ok":true}'; fi
+/sk/state) # what the app remembers between runs ; POST body = the new JSON
     if [ "$method" = POST ]; then
-        part=$(q part); case $part in json|meta) ;; *) deny "400 Bad Request" "unknown part";; esac
-        body "$SK_W/part"
-        [ "$(sk_size "$SK_W/part")" = "$clen" ] && [ "$clen" -gt 0 ] || deny "400 Bad Request" "cut short"
-        cp "$SK_W/part" "$SK/drawings/$id.$part.new" && mv -f "$SK/drawings/$id.$part.new" "$SK/drawings/$id.$part" ||
-            deny "500 Error" "The tablet's storage is full"
+        body "$SK_W/state"
+        [ "$(sk_size "$SK_W/state")" = "$clen" ] && [ "$clen" -gt 0 ] || deny "400 Bad Request" "cut short"
+        cp "$SK_W/state" "$SK/state.new" && mv -f "$SK/state.new" "$SK/state.json" || deny "500 Error" "The tablet's storage is full"
         json '{"ok":true}'
     fi
-    [ -f "$SK/drawings/$id.json" ] || deny "404 Not Found" "no such drawing"
-    hdr "200 OK" "application/json"; cat "$SK/drawings/$id.json"; exit 0;;
+    [ -f "$SK/state.json" ] || json '{}'
+    hdr "200 OK" "application/json"; cat "$SK/state.json"; exit 0;;
 
 *) deny "404 Not Found" "unknown endpoint $path";;
 esac

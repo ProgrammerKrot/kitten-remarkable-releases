@@ -24,7 +24,7 @@ must be installed, and the signing key must be in `~/.ssh/kitten_remarkable_upda
 | Changed | Effect on the tablet |
 |---|---|
 | Menu, SmartKitten app, scripts | close the app and open it again |
-| An app that was not there before | also tap Reload in AppLoad, with all apps closed, to see its tile |
+| An app that was not there before | its KittyCat tile offers to restart the screen once; an update does it by itself |
 | `kitten-send.qmd` | the reMarkable UI restarts, the screen is blank for a moment |
 
 ## How it is kept safe
@@ -45,7 +45,8 @@ A tile of its own next to KittyCat. You sign in to your SmartKitten account and 
 - **Tablet**: tick notebooks, PDFs or whole folders of this tablet and upload them to the project as PDF. The same
   document sent again becomes a new version of the same file. Needs Settings > Storage > USB web interface.
 - **Project**: the project's files. Read notes, view pictures, put a PDF or EPUB on this tablet.
-- **Draw**: pen, marker, eraser, pages. Drawings stay on the tablet and go to the project as a vector PDF.
+- **Draw**: makes a notebook and opens it in reMarkable's own editor. Come back to the app and tap Upload to send it.
+  `Native.qml` is the only file that calls reMarkable's modules; it follows OS 3.29.
 - **Account**: connect this tablet to the account, log out.
 
 It sends the same requests as the web app, through `device/sk-api.sh`, which allows only those. The password is never

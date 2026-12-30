@@ -1,6 +1,5 @@
 import QtQuick
 import "Kitten.js" as Kitten
-import "Pdf.js" as Pdf
 
 // SmartKitten for the tablet: your account, your projects, and this tablet's documents going into them.
 // The look follows the web board (light theme), the sizes follow a finger and an e-ink screen: big targets,
@@ -11,7 +10,7 @@ Rectangle {
     color: "white"
 
     signal close
-    function unloading() { if (page === "sheet") keepDrawing(); }
+    function unloading() {}
 
     readonly property real u: Math.max(width, 600) / 100
     readonly property color ink: "#0b0f0d"
@@ -22,7 +21,7 @@ Rectangle {
     readonly property color deep: "#265c3c"
     readonly property color red: "#c5282d"
 
-    property string page: "start"      // start, login, tablet, files, drawings, sheet, projects, account
+    property string page: "start"      // start, login, tablet, files, drawings, projects, account
     property string note: ""
     property bool bad: false
     property var session: ({})
@@ -35,7 +34,7 @@ Rectangle {
     function say(text) { note = text || ""; bad = false; }
     function trouble(error) {
         note = error.message; bad = true;
-        if (error.signedOut && page !== "login") { if (page === "sheet") keepDrawing(); user = {}; page = "login"; }
+        if (error.signedOut && page !== "login") { user = {}; page = "login"; }
     }
     function icon(name) { return "icons/" + name + ".png"; }
     function when(iso) { return iso ? String(iso).slice(0, 10) : ""; }
@@ -58,11 +57,12 @@ Rectangle {
             if (error) { trouble(error); return; }
             user = me;
             Kitten.readState(function (state) {
-                memory = state;
+                memory = state; notebooks = state.notebooks || [];
+                const back = state.page || "tablet"; delete state.page;
                 loadProjects(function () {
                     say("");
                     const last = projects.filter(function (p) { return p.id === memory.project; })[0];
-                    if (last) { project = last; folder = memory.folder || ""; go("tablet"); }
+                    if (last) { project = last; folder = memory.folder || ""; go(back); }
                     else go("projects");
                 });
             });
@@ -93,12 +93,12 @@ Rectangle {
     // ---------------------------------------------------------------- navigation
     function go(p) {
         say(""); keyboard = ""; chosen = null; armed = "";
-        if ((p === "files" || p === "drawings") && !project) p = "projects";
+        if (p === "files" && !project) p = "projects";
         page = p;
         if (p === "tablet") loadLibrary();
         if (p === "files") loadDocuments();
         if (p === "projects") loadProjects(null);
-        if (p === "drawings") loadDrawings();
+        if (p === "drawings") loadNotebooks();
         if (p === "account") loadTablet();
     }
     function loadProjects(then) {
@@ -147,12 +147,12 @@ Rectangle {
         library.forEach(function (d) { if (all) delete next[d.id]; else next[d.id] = { id: d.id, name: d.name, folder: d.folder, dir: trailPath() }; });
         picked = next; pickedCount = Object.keys(next).length;
     }
-    function sendPicked() {
-        if (sending || !pickedCount) return;
+    function send(items) {
+        if (sending || !items.length) return;
         if (!project) { go("projects"); return; }
         sending = true; stopping = false; say("Reading the library...");
         const to = project, base = folder || Kitten.UPLOAD_FOLDER;
-        Kitten.collect(Object.keys(picked).map(function (id) { return picked[id]; }), function (list, error) {
+        Kitten.collect(items, function (list, error) {
             if (error) { sending = false; trouble(error); return; }
             const seen = {};
             list = list.filter(function (d) { const again = seen[d.id]; seen[d.id] = true; return !again; });
@@ -167,7 +167,7 @@ Rectangle {
                 }
                 const d = list[i], key = to.id + ":" + d.id;
                 say("Sending " + (i + 1) + " of " + list.length + ": " + d.name);
-                Kitten.storeProjectPdf(to.id, Kitten.normalizePath(base + "/" + (d.dir || "")).replace(/\/$/, ""), Kitten.pdfName(d.name), { libraryId: d.id },
+                Kitten.storeProjectPdf(to.id, Kitten.normalizePath(base + "/" + (d.dir || "")).replace(/\/$/, ""), Kitten.pdfName(d.name), d.id,
                     (memory.sent || {})[key] || null, function (made, error) {
                         const r = Object.assign({}, results);
                         if (error) { failed++; last = error; r[d.id] = "Not sent"; }
@@ -229,56 +229,57 @@ Rectangle {
         });
     }
 
-    // ---------------------------------------------------------------- drawing
-    property var drawings: []
-    property string drawingId: ""
-    property var drawing: ({})         // { name, project, folder, documentId, sent, changed }
-    property var sheets: [{ strokes: [] }]
-    property int sheetIndex: 0
-    property bool unsaved: false
-    function loadDrawings() { Kitten.listDrawings(function (list, error) { if (error) trouble(error); else drawings = list; }); }
-    function newDrawing() {
-        const now = new Date(), two = function (n) { return (n < 10 ? "0" : "") + n; };
-        drawingId = "d" + now.getTime();
-        drawing = { name: "Drawing " + now.getFullYear() + "-" + two(now.getMonth() + 1) + "-" + two(now.getDate()) + " " + two(now.getHours()) + "." + two(now.getMinutes()),
-            project: project.id, folder: folder, documentId: null, sent: false };
-        sheets = [{ strokes: [] }]; unsaved = false; go("sheet"); showSheet(0);
+    // ---------------------------------------------------------------- drawing: a notebook in reMarkable's own editor
+    property var notebooks: []         // made here, newest first: [{ id, name }]
+    Loader { id: editor; active: false; source: "Native.qml" }
+    function haveEditor() {
+        editor.active = true;
+        if (editor.item) return true;
+        trouble({ message: "This version of the tablet's software does not let the app make notebooks. Make one in My files and upload it from Tablet." });
+        return false;
     }
-    function openDrawing(d) {
-        Kitten.readDrawing(d.id, function (r, error) {
-            if (error) { trouble(error); return; }
-            drawingId = d.id; drawing = d.meta; sheets = r.pages; unsaved = false; go("sheet"); showSheet(0);
-        });
+    function loadNotebooks() {         // renamed and deleted ones follow the tablet's library
+        if (!haveEditor()) return;
+        notebooks = notebooks.map(function (n) { return { id: n.id, name: editor.item.nameOf(n.id) }; }).filter(function (n) { return n.name !== ""; });
     }
-    function showSheet(i) { sheetIndex = i; sheet.load(sheets[i].strokes); }
-    function keepSheet() { sheets[sheetIndex] = { strokes: sheet.strokes }; }
-    function keepDrawing(then) {
-        keepSheet();
-        if (!unsaved) { if (then) then(); return; }
-        Kitten.saveDrawing(drawingId, drawing, sheets, function (ok, error) {
-            if (error) { trouble(error); return; }
-            unsaved = false;
-            if (then) then();
-        });
+    // reMarkable's main screen, the layer of AppLoad windows on it, and our own window
+    function tabletScreen() {
+        const up = [root];
+        while (up[0] && !up[0].windowNavigator) up.unshift(up[0].parent);
+        return up[0] ? { main: up[0], layer: up[1], ours: up[2] } : null;
     }
-    function changedDrawing() { unsaved = true; if (drawing.sent) drawing = Object.assign({}, drawing, { sent: false }); saver.restart(); }
-    Timer { id: saver; interval: 1500; onTriggered: if (sheet.drawing) restart(); else keepDrawing() }
-    function uploadDrawing() {
-        if (busy) return;
-        const target = projects.filter(function (p) { return p.id === drawing.project; })[0];
-        if (!target) { note = "The project of this drawing is not available any more."; bad = true; return; }
-        saver.stop(); keepSheet();
-        busy = true; say("Sending to " + target.name + "...");
-        const id = drawingId;
-        Kitten.storeProjectPdf(target.id, drawing.folder, Kitten.pdfName(drawing.name), { pdf: Pdf.make(drawing.name, sheets, sheet.unitsWide, sheet.unitsHigh) }, drawing.documentId, function (made, error) {
+    function newNotebook() {
+        if (busy || !haveEditor()) return;
+        const screen = tabletScreen(), now = new Date(), two = function (n) { return (n < 10 ? "0" : "") + n; };
+        if (!screen) { trouble({ message: "The tablet's editor was not found." }); return; }
+        const name = "Drawing " + now.getFullYear() + "-" + two(now.getMonth() + 1) + "-" + two(now.getDate()) + " " + two(now.getHours()) + "." + two(now.getMinutes());
+        let id;
+        try { id = editor.item.create(name, screen.main.explorer.rootId().toString()); }
+        catch (e) { console.warn("SmartKitten: no new notebook: " + e); trouble({ message: "Could not make a notebook: " + e.message }); return; }
+        notebooks = [{ id: id, name: name }].concat(notebooks);
+        openNotebook(id);
+    }
+    function openNotebook(id) {
+        const screen = tabletScreen();
+        if (busy || !screen) return;
+        busy = true;
+        memory.notebooks = notebooks; memory.page = "drawings"; // come back to this page
+        Kitten.saveState(memory, function () {
             busy = false;
-            if (error) { trouble(error); return; }
-            if (id !== drawingId) return;
-            drawing = Object.assign({}, drawing, { documentId: made.id, sent: true });
-            unsaved = true;
-            keepDrawing();
-            say("Sent: " + target.name + " / " + made.title);
+            screen.main.windowNavigator.open("legacydevice/window/main", { documentId: id });
+            // other app windows would cover the page: KittyCat closes, the rest shrink to their title bars
+            Array.from(screen.layer.children).forEach(function (w) {
+                if (w === screen.ours) return;
+                const menu = named(w, "kittycat");
+                if (menu) menu.close(); else if (w.minimized === false) w.minimized = true;
+            });
+            root.close();
         });
+    }
+    function named(item, name) {
+        if (item.objectName === name) return item;
+        for (let i = 0; i < item.children.length; i++) { const found = named(item.children[i], name); if (found) return found; }
+        return null;
     }
 
     // ---------------------------------------------------------------- tablet connection
@@ -293,16 +294,14 @@ Rectangle {
     }
 
     // ---------------------------------------------------------------- keyboard target
-    property string keyboard: ""       // "", email, password, name
-    property string naming: ""
-    function typed(t) { if (keyboard === "email") email += t; else if (keyboard === "password") password += t; else naming += t; }
+    property string keyboard: ""       // "", email, password
+    function typed(t) { if (keyboard === "email") email += t; else password += t; }
     function erased() {
-        if (keyboard === "email") email = email.slice(0, -1); else if (keyboard === "password") password = password.slice(0, -1); else naming = naming.slice(0, -1);
+        if (keyboard === "email") email = email.slice(0, -1); else password = password.slice(0, -1);
     }
     function entered() {
         if (keyboard === "email") keyboard = "password";
-        else if (keyboard === "password") signIn();
-        else { keyboard = ""; if (naming.trim()) { drawing = Object.assign({}, drawing, { name: Kitten.cleanName(naming) }); changedDrawing(); } }
+        else signIn();
     }
 
     // ================================================================ pieces
@@ -326,7 +325,7 @@ Rectangle {
             id: inner
             anchors.centerIn: parent
             spacing: root.u
-            Pic { visible: b.pic !== ""; name: b.pic ? b.pic + (b.light ? "-w" : "") : ""; anchors.verticalCenter: parent.verticalCenter; opacity: b.off ? 0.35 : 1 }
+            Pic { visible: b.pic !== ""; name: b.pic && b.light ? b.pic.replace(/-c$/, "") + "-w" : b.pic; anchors.verticalCenter: parent.verticalCenter; opacity: b.off ? 0.35 : 1 }
             Label { visible: b.label !== ""; text: b.label; color: b.off ? "#8a938e" : b.light ? "white" : root.ink; anchors.verticalCenter: parent.verticalCenter }
         }
         MouseArea { id: area; anchors.fill: parent; enabled: !b.off; onClicked: b.tapped() }
@@ -532,7 +531,7 @@ Rectangle {
                 Row {
                     y: root.u * 7; spacing: root.u
                     Btn { pic: "tablet"; label: "Add from this tablet"; onTapped: go("tablet") }
-                    Btn { pic: "pen"; label: "Draw"; onTapped: newDrawing() }
+                    Btn { pic: "pen"; label: "Draw"; off: busy; onTapped: newNotebook() }
                     Btn { pic: "refresh"; onTapped: { say(""); loadDocuments(); } }
                 }
                 Column {
@@ -547,35 +546,36 @@ Rectangle {
                         }
                     }
                 }
-                Empty { visible: entries.length === 0; title: documentsLoading ? "Loading files..." : "No files yet"; hint: documentsLoading ? "" : "Add documents from this tablet, or draw something." }
+                Empty { visible: entries.length === 0; title: documentsLoading ? "Loading files..." : "No files yet"; hint: documentsLoading ? "" : "Add documents from this tablet, or tap Draw to write something." }
             }
 
             // ---- drawings
             Item {
                 anchors { fill: parent; margins: root.u * 2 }
                 visible: page === "drawings"
-                Label { text: "Drawings"; font { pixelSize: root.u * 3.4; bold: true } }
-                Btn { y: root.u * 7; on: true; pic: "plus"; label: "New drawing"; onTapped: newDrawing() }
+                Label { text: "Draw"; font { pixelSize: root.u * 3.4; bold: true } }
+                Row {
+                    y: root.u * 7; spacing: root.u * 1.4
+                    Btn { on: true; off: busy; pic: "plus"; label: "New notebook"; onTapped: newNotebook() }
+                    Label { text: "opens in the tablet's own editor"; color: root.dim; anchors.verticalCenter: parent.verticalCenter }
+                }
                 Column {
                     y: card.listTop - root.u * 2; width: parent.width
                     Repeater {
-                        model: drawings.slice(drawingsPager.idx * card.per, (drawingsPager.idx + 1) * card.per)
+                        model: notebooks.slice(notebooksPager.idx * card.per, (notebooksPager.idx + 1) * card.per)
                         delegate: Item {
                             width: parent.width; height: root.u * 7.6
-                            Line { width: parent.width - root.u * 8; pic: "pen"; title: modelData.meta.name; info: modelData.meta.sent ? "In SmartKitten" : modelData.meta.documentId ? "Changed" : "On this tablet"; infoColor: modelData.meta.sent ? root.green : root.dim; onTapped: openDrawing(modelData) }
-                            Btn {
-                                anchors { right: parent.right; verticalCenter: parent.verticalCenter }
-                                pic: "trash"; strong: armed === modelData.id
-                                onTapped: {
-                                    if (armed !== modelData.id) { armed = modelData.id; say("Tap again to delete “" + modelData.meta.name + "” from this tablet. A copy in SmartKitten stays."); return; }
-                                    armed = ""; say("");
-                                    Kitten.deleteDrawing(modelData.id, function (ok, error) { if (error) trouble(error); loadDrawings(); });
-                                }
+                            Line {
+                                width: parent.width - up.width - root.u; pic: "note-c"; title: modelData.name
+                                info: results[modelData.id] || (project && (memory.sent || {})[project.id + ":" + modelData.id] ? "Sent before" : "")
+                                infoColor: results[modelData.id] === "Not sent" ? root.red : results[modelData.id] ? root.green : root.dim
+                                onTapped: if (!sending) openNotebook(modelData.id)
                             }
+                            Btn { id: up; anchors { right: parent.right; verticalCenter: parent.verticalCenter } off: sending; pic: "upload"; label: "Upload"; onTapped: send([{ id: modelData.id, name: modelData.name, folder: false, dir: "" }]) }
                         }
                     }
                 }
-                Empty { visible: drawings.length === 0; title: "No drawings yet"; hint: "Drawings are kept on this tablet and go to the project when you tap Upload." }
+                Empty { visible: notebooks.length === 0; title: "No notebooks yet"; hint: "Write in the tablet's own editor, then come back here and tap Upload." }
             }
 
             // ---- projects
@@ -643,13 +643,13 @@ Rectangle {
                     width: parent.width; height: root.u * 6.4
                     Pager { id: tabletPager; visible: page === "tablet" && pages > 1; count: library.length; per: card.per }
                     Pager { id: filesPager; visible: page === "files" && pages > 1 && !chosen; count: entries.length; per: card.per }
-                    Pager { id: drawingsPager; visible: page === "drawings" && pages > 1; count: drawings.length; per: card.per }
+                    Pager { id: notebooksPager; visible: page === "drawings" && pages > 1; count: notebooks.length; per: card.per }
                     Pager { id: projectsPager; visible: page === "projects" && pages > 1; count: projectsPage.list.length; per: card.per }
                     Row {
                         anchors.right: parent.right; spacing: root.u
                         visible: page === "tablet"
                         Btn { visible: !sending && library.length > 0; label: library.length > 0 && library.every(function (d) { return picked[d.id]; }) ? "Clear" : "Select all"; onTapped: pickAll() }
-                        Btn { visible: !sending; on: true; off: pickedCount === 0; pic: "upload"; label: pickedCount ? "Upload " + pickedCount : "Upload"; onTapped: sendPicked() }
+                        Btn { visible: !sending; on: true; off: pickedCount === 0; pic: "upload"; label: pickedCount ? "Upload " + pickedCount : "Upload"; onTapped: send(Object.keys(picked).map(function (id) { return picked[id]; })) }
                         Btn { visible: sending; off: stopping; label: stopping ? "Stopping..." : "Stop"; onTapped: stopping = true }
                     }
                     Row {
@@ -682,61 +682,6 @@ Rectangle {
         Label { visible: readerKind === "image" && picture.status !== Image.Ready; anchors.centerIn: parent; text: picture.status === Image.Error ? "This picture cannot be shown on the tablet." : "Loading..."; color: root.dim }
     }
 
-    // ================================================================ sheet
-    Item {
-        anchors.fill: parent
-        visible: page === "sheet"
-        Row {
-            x: root.u * 2; y: root.u * 1.4; spacing: root.u
-            Btn { pic: "left"; onTapped: { saver.stop(); keepDrawing(function () { go("drawings"); }); } }
-            Btn { width: root.u * 47; label: (drawing.name || "").slice(0, 32); onTapped: { naming = drawing.name; keyboard = "name"; } }
-            Btn { pic: "left"; off: sheetIndex === 0; onTapped: { keepSheet(); showSheet(sheetIndex - 1); } }
-            Label { text: (sheetIndex + 1) + "/" + sheets.length; anchors.verticalCenter: parent.verticalCenter }
-            Btn {
-                pic: sheetIndex < sheets.length - 1 ? "right" : "plus"
-                onTapped: { keepSheet(); if (sheetIndex === sheets.length - 1) { sheets = sheets.concat([{ strokes: [] }]); changedDrawing(); } showSheet(sheetIndex + 1); }
-            }
-        }
-        Btn { anchors { right: parent.right; rightMargin: root.u * 2 } y: root.u * 1.4; on: true; off: busy; pic: "upload"; label: "Upload"; onTapped: uploadDrawing() }
-        Row {
-            x: root.u * 2; y: root.u * 9; spacing: root.u * 0.8
-            Repeater { model: ["pen", "marker", "eraser"]; delegate: Btn { pic: modelData; strong: sheet.tool === modelData; onTapped: { sheet.tool = modelData; sheet.ink = modelData === "marker" ? "#ffe14d" : sheet.ink == "#ffe14d" ? root.ink : sheet.ink; } } }
-            Item { width: root.u; height: 1 }
-            Repeater {
-                model: [2.5, 4, 8]
-                delegate: Btn { strong: sheet.size === modelData; onTapped: sheet.size = modelData; Rectangle { anchors.centerIn: parent; width: modelData * root.u / 3; height: width; radius: width / 2; color: root.ink } }
-            }
-            Item { width: root.u; height: 1 }
-            Repeater {
-                model: sheet.tool === "marker" ? ["#ffe14d", "#8fe3b0", "#ffb3c7"] : ["#0b0f0d", "#1f5fd0", "#d0302f", "#0c9a5e"]
-                delegate: Btn { strong: sheet.ink == modelData; onTapped: { sheet.ink = modelData; if (sheet.tool === "eraser") sheet.tool = "pen"; } Rectangle { anchors.centerIn: parent; width: root.u * 3.4; height: width; radius: width / 2; color: modelData } }
-            }
-            Item { width: root.u; height: 1 }
-            Btn { pic: "undo"; off: sheet.done.length === 0; onTapped: sheet.undo() }
-            Btn { pic: "redo"; off: sheet.undone.length === 0; onTapped: sheet.redo() }
-        }
-        Sheet {
-            id: sheet
-            readonly property real room: parent.height - root.u * 18
-            width: Math.floor(Math.min(parent.width - root.u * 4, room * unitsWide / unitsHigh))
-            height: Math.floor(width * unitsHigh / unitsWide)
-            x: Math.floor((parent.width - width) / 2); y: Math.floor(root.u * 16.4)
-            enabled: page === "sheet" && keyboard === ""
-            onEdited: changedDrawing()
-        }
-        Rectangle { anchors { fill: sheet; margins: -2 } color: "transparent"; border { width: 2; color: root.line } }
-        Rectangle {
-            visible: note !== "" && page === "sheet"; anchors { bottom: parent.bottom; bottomMargin: root.u * 2; horizontalCenter: parent.horizontalCenter }
-            width: Math.min(parent.width - root.u * 8, news.implicitWidth + root.u * 6); height: root.u * 6.4; radius: root.u; color: bad ? root.red : root.ink
-            Label { id: news; anchors { fill: parent; margins: root.u } horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: note; color: "white"; font.pixelSize: root.u * 2.2 }
-            MouseArea { anchors.fill: parent; onClicked: say("") }
-        }
-        Rectangle {
-            visible: keyboard === "name"; anchors { bottom: parent.bottom; bottomMargin: board.height; left: parent.left; right: parent.right } height: root.u * 15; color: root.soft
-            Field { x: root.u * 4; y: root.u * 1.5; width: parent.width - root.u * 8; label: "Name"; value: naming; focused: true }
-        }
-    }
-
     // the line of news on the sign-in page
     Label {
         visible: (page === "login" || page === "start") && note !== ""
@@ -748,7 +693,7 @@ Rectangle {
         id: board
         u: root.u; visible: keyboard !== ""
         anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-        enter: keyboard === "email" ? "Next" : keyboard === "password" ? "Log in" : "Save"
+        enter: keyboard === "email" ? "Next" : "Log in"
         onTyped: function (text) { root.typed(text); }
         onErase: root.erased()
         onAccepted: root.entered()

@@ -87,23 +87,21 @@ function uniqueName(folder, name, documents) { // name.pdf, name (1).pdf, ...
     return candidate;
 }
 
-// source = { pdf: "text of the file" } or { libraryId: "document on this tablet" }
+// libraryId = a document on this tablet, sent as PDF.
 // documentId = an existing project file that becomes one version newer; otherwise a new file is made.
-function storeProjectPdf(projectId, folder, name, source, documentId, done) {
+function storeProjectPdf(projectId, folder, name, libraryId, documentId, done) {
     listDocuments(projectId, function (list, error) {
         if (error) { done(null, error); return; }
         const existing = list.items.filter(function (d) { return d.id === documentId; })[0] || null;
         const where = folder || UPLOAD_FOLDER;
         const path = existing ? existing.title : normalizePath(where + "/" + uniqueName(where, name, list.items));
-        const q = { project: projectId, name: fileName(path) };
-        if (source.libraryId) q.doc = source.libraryId;
-        request("upload?" + query(q), source.pdf || "", function (asset, error) {
+        request("upload?" + query({ project: projectId, name: fileName(path), doc: libraryId }), "", function (asset, error) {
             if (error) { done(null, error); return; }
             if (existing) createDocumentVersion({ document_id: existing.id, source_asset_id: asset.id, version_kind: "working", change_reason: "file_upload" },
                 function (v, error) { done(error ? null : { id: existing.id, title: path }, error); });
             else createDocumentFromAsset({ asset_id: asset.id, document_type: "pdf", title: path },
                 function (d, error) { done(error ? null : { id: d.id, title: path }, error); });
-        }, { type: "application/pdf" });
+        });
     });
 }
 
@@ -141,17 +139,7 @@ function collect(picked, done) {
 function cleanName(name) { return name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "Untitled"; }
 function pdfName(name) { return cleanName(name.replace(/\.(pdf|epub)$/i, "")) + ".pdf"; }
 
-function listDrawings(done) { request("drawings", null, done); }
-function readDrawing(id, done) { request("drawing?id=" + id, null, done); }
-function deleteDrawing(id, done) { request("drawing?rm=1&id=" + id, null, done); }
-function saveDrawing(id, meta, pages, done) {
-    request("drawing?part=json&id=" + id, { version: 1, pages: pages }, function (r, error) {
-        if (error) { done(null, error); return; }
-        request("drawing?part=meta&id=" + id, meta, done);
-    });
-}
-
-// what the app remembers between runs: the chosen project, and which project file each tablet document became,
+// what the app remembers between runs: the chosen project, the notebooks made here, and which project file each tablet document became,
 // so sending a notebook again makes a new version of that file and not a second copy
-function readState(done) { request("drawing?id=state", null, function (state) { done(state || {}); }); }
-function saveState(state) { request("drawing?part=json&id=state", state, function () {}); }
+function readState(done) { request("state", null, function (state) { done(state || {}); }); }
+function saveState(state, done) { request("state", state, done || function () {}); }

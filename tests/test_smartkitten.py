@@ -26,13 +26,49 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 if os.name == "nt":
     os.environ.setdefault("QT_QPA_FONTDIR", str(Path(os.environ["WINDIR"]) / "Fonts"))
-from PySide6.QtCore import QEventLoop, QPoint, QPointF, Qt, QTimer, QUrl  # noqa: E402
-from PySide6.QtGui import QGuiApplication, QInputDevice, QPointingDevice, QTabletEvent  # noqa: E402
+from PySide6.QtCore import QEventLoop, QPointF, Qt, QTimer, QUrl  # noqa: E402
+from PySide6.QtGui import QGuiApplication  # noqa: E402
 from PySide6.QtQuick import QQuickView  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 PASSWORD = "stub-only-pass"
+# reMarkable's side as the app sees it: the main screen with AppLoad's windows on it, and the modules Native.qml uses
+SCREEN = """import QtQuick
+Rectangle {
+    id: main
+    property alias app: loader.item
+    property var opened: []
+    property bool menuClosed: false
+    property bool appClosed: false
+    property bool otherShrunk: other.minimized
+    property QtObject windowNavigator: QtObject { function open(path, args) { main.opened = main.opened.concat([path + " " + args.documentId]); } }
+    property QtObject explorer: QtObject { function rootId() { return "root-folder"; } }
+    Item {
+        anchors.fill: parent
+        FocusScope { property bool minimized: false; Item { Item { objectName: "kittycat"; signal close; onClose: main.menuClosed = true } } }
+        FocusScope { id: other; property bool minimized: false }
+        FocusScope { anchors.fill: parent; property bool minimized: false
+            Loader { id: loader; anchors.fill: parent; source: "ui/main.qml" }
+            Connections { target: loader.item; function onClose() { main.appClosed = true; } } }
+    }
+}
+"""
+REMARKABLE = {
+    "com.remarkable": {"SystemMonitor": "property bool enoughFreeSpaceForCreating: true",
+                       "DocumentController": """property var templates: []
+    function setTemplateForPage(id, page, name, size) { templates.push([id, page, name, size]); }"""},
+    "xofm.bindings.qt": {"Unused": ""},
+    "xofm.libs.devicescreen": {"DeviceScreenInfo": "property int paperSize: 7"},
+    "xofm.libs.library": {"Library": """property var entries: ({})
+    function entryForId(id) { return entries[id] || null; }""",
+                          "LibraryController": """function createDocument(folder, name) {
+        const id = "nb-" + (Object.keys(Library.entries).length + 1);
+        Library.entries[id] = { id: id, visibleName: name, parent: folder, lastOpenedPage: 0 };
+        return id;
+    }
+    function setOrientation(id, o) { Library.entries[id].portrait = o === Qt.Vertical; }"""},
+}
 PARTS = ("account", "documents", "drawing")
 LIBRARY = {
     "": [("CollectionType", "f1", "Lectures", ""), ("DocumentType", "n1", "Meeting notes", "notebook"),
@@ -277,16 +313,25 @@ def walk(tmp, kitten, shots, part):
     (module / "qmldir").write_text("module net.asivery.ApploadUtils\nDisplayMethodArea 1.0 DisplayMethodArea.qml\n")
     (module / "DisplayMethodArea.qml").write_text(
         "import QtQuick\nItem { enum Method { UFast, Fast, Animate, Content, UI }\n property int displayMethod: 3 }\n")
+    for name, types in REMARKABLE.items():
+        folder = tmp / "qml" / name.replace(".", "/")
+        folder.mkdir(parents=True)
+        (folder / "qmldir").write_text(f"module {name}\n" + "".join(f"singleton {t} 1.0 {t}.qml\n" for t in types))
+        for t, body in types.items():
+            (folder / f"{t}.qml").write_text(f"pragma Singleton\nimport QtQuick\nQtObject {{\n    {body}\n}}\n")
+    (tmp / "screen.qml").write_text(SCREEN)
     view, problems = QQuickView(), []
     view.engine().addImportPath(str(tmp / "qml"))
     view.engine().warnings.connect(lambda ws: problems.extend(w.toString() for w in ws))
     view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
     view.resize(810, 1080)
-    view.setSource(QUrl.fromLocalFile(str(tmp / "ui/main.qml")))
+    view.setSource(QUrl.fromLocalFile(str(tmp / "screen.qml")))
     if view.status() != QQuickView.Status.Ready:
         sys.exit("main.qml does not load:\n" + "\n".join(e.toString() for e in view.errors()))
     view.show()
-    root = view.rootObject()
+    screen = view.rootObject()
+    root = screen.property("app")
+    assert root, problems
 
     def get(name):
         value = root.property(name)
@@ -328,6 +373,10 @@ def walk(tmp, kitten, shots, part):
         at = item.mapToScene(QPointF(item.width() / 2, item.height() / 2)).toPoint()
         QTest.mouseClick(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
         pause(60)
+
+    def opened():
+        value = screen.property("opened")
+        return value.toVariant() if hasattr(value, "toVariant") else value
 
     def titles():
         return sorted(d["title"] for d in kitten.documents)
@@ -441,120 +490,54 @@ def walk(tmp, kitten, shots, part):
         until("projects", lambda: get("page") == "projects" and ready() and get("projects"))
         tap("Biology seminar")
         until("library", lambda: get("page") == "tablet" and len(get("library") or []) == 3)
-        # ---- drawing
-        tap("Draw", 0)
-        until("drawing page", lambda: get("page") in ("sheet", "drawings"))
-        if get("page") == "drawings":
-            tap("New drawing")
-        until("sheet", lambda: get("page") == "sheet")
-        sheet = next(i for i in walk_items(root) if i.metaObject().className().startswith("Sheet_"))
-        strokes = lambda: (lambda v: v.toVariant() if hasattr(v, "toVariant") else v)(sheet.property("strokes"))  # noqa: E731
-        origin = sheet.mapToScene(QPointF(0, 0))
-        spot = lambda x, y: QPoint(round(origin.x() + x), round(origin.y() + y))  # noqa: E731
-
-        def drag(points):
-            QTest.mousePress(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot(*points[0]))
-            for p in points[1:]:
-                QTest.mouseMove(view, spot(*p))
-            QTest.mouseRelease(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, spot(*points[-1]))
-            pause(60)
-
-        def pixel(x, y):
-            return view.grabWindow().pixelColor(spot(x, y))
-
-        drag([(100, 100), (200, 150), (300, 200), (400, 250)])
-        assert len(strokes()) == 1 and len(strokes()[0]["points"]) == 12, strokes()
-        assert pixel(200, 150).lightness() < 100, "the line is not on the screen"
-        # the palm rests on the screen: nothing appears
-        finger = QTest.createTouchDevice()
-        QTest.touchEvent(view, finger).press(0, spot(150, 400)).commit()
-        QTest.touchEvent(view, finger).move(0, spot(300, 420)).commit()
-        QTest.touchEvent(view, finger).release(0, spot(300, 420)).commit()
-        pause(60)
-        assert len(strokes()) == 1, "a finger drew"
-        # a real pen: pressure makes the line wider
-        stylus = QPointingDevice("pen", 77, QInputDevice.DeviceType.Stylus, QPointingDevice.PointerType.Pen,
-                                 QInputDevice.Capability.Position | QInputDevice.Capability.Pressure, 1, 1)
-        def pen(kind, x, y, force):  # noqa: E306
-            p = QPointF(spot(x, y))
-            buttons = Qt.MouseButton.NoButton if kind == QTabletEvent.Type.TabletRelease else Qt.MouseButton.LeftButton
-            button = Qt.MouseButton.NoButton if kind == QTabletEvent.Type.TabletMove else Qt.MouseButton.LeftButton
-            event = QTabletEvent(kind, stylus, p, p, force, 0, 0, 0, 0, 0, Qt.KeyboardModifier.NoModifier, button, buttons)
-            QGuiApplication.sendEvent(view, event)
-        pen(QTabletEvent.Type.TabletPress, 100, 300, 0.1)
-        pen(QTabletEvent.Type.TabletMove, 200, 300, 0.5)
-        pen(QTabletEvent.Type.TabletMove, 300, 300, 1.0)
-        pen(QTabletEvent.Type.TabletRelease, 300, 300, 0)
-        pause(60)
-        assert len(strokes()) == 2, "the pen does not draw"
-        widths = strokes()[1]["points"][2::3]
-        assert widths[0] < widths[1] < widths[2], widths
-        sheet.setProperty("tool", "marker")
-        sheet.setProperty("ink", "#ffe14d")
-        drag([(80, 300), (320, 300), (80, 300)])
-        assert pixel(200, 300).lightness() < 110, "the marker hides the line under it"
-        assert pixel(200, 305).name() == "#ffe14d", pixel(200, 305).name()
-        shot("10-sheet")
-        sheet.setProperty("tool", "eraser")
-        drag([(200, 140), (200, 160)])
-        assert len(strokes()) == 2 and pixel(200, 150).lightness() > 240, "the eraser left the line"
-        sheet.undo()
-        pause(60)
-        assert len(strokes()) == 3 and pixel(200, 150).lightness() < 100, "undo did not bring the line back"
-
+        # ---- a new notebook opens in the tablet's own editor, and nothing is left lying over it
+        tap("Draw")
+        until("drawing page", lambda: get("page") == "drawings" and ready())
+        shot("10-draw")
+        tap("New notebook")
+        until("editor", lambda: screen.property("appClosed"))
+        assert opened() == ["legacydevice/window/main nb-1"], opened()
+        assert screen.property("menuClosed") and screen.property("otherShrunk")
+        kept = json.loads((store / "state.json").read_text(encoding="utf-8"))
+        name = kept["notebooks"][0]["name"]
+        assert kept["page"] == "drawings" and re.fullmatch(r"Drawing [\d-]+ [\d.]+", name), kept
+        # ---- the app is opened again: same page, and the notebook can be sent
+        (web / "pdf-nb-1").write_bytes(b"%PDF-1.7 handwriting")
+        root.setProperty("notebooks", [])
+        root.begin()
+        until("back on the page", lambda: get("page") == "drawings" and len(get("notebooks") or []) == 1)
+        until("quiet", ready)
         count = len(kitten.documents)
         tap("Upload")
-        until("drawing sent", lambda: str(get("note")).startswith("Sent:"))
-        assert len(kitten.documents) == count + 1
+        until("notebook sent", lambda: not get("sending") and "1 of 1 sent" in get("note"))
         made = kitten.documents[-1]
-        pdf = kitten.assets[made["source_asset_id"]]
-        assert re.fullmatch(r"playground/Drawing [\d-]+ [\d.]+\.pdf", made["title"]) and kitten.filenames[-1] == made["title"].split("/")[1], (made["title"], kitten.filenames)
-        check_pdf(pdf, 1)
-        if shots:
-            (shots / "drawing.pdf").write_bytes(pdf)
-        until("drawing kept", lambda: not get("unsaved"))
-        metas = list((store / "drawings").glob("d*.meta"))
-        assert len(metas) == 1 and json.loads(metas[0].read_text(encoding="utf-8"))["documentId"] == made["id"]
-        # draw more, leave, come back: it is still there, and the next upload is a version of the same file
-        sheet.setProperty("tool", "pen")
-        drag([(100, 500), (300, 520)])
-        root.setProperty("page", "sheet")
-        root.keepDrawing(None)
-        until("saved", lambda: not get("unsaved"))
-        root.go("drawings")
-        until("list", lambda: len(get("drawings") or []) == 1)
-        shot("11-drawings")
-        tap(json.loads(metas[0].read_text(encoding="utf-8"))["name"])
-        until("reopened", lambda: get("page") == "sheet" and len(strokes()) == 4)
-        versions = len(kitten.versions)
+        assert len(kitten.documents) == count + 1 and made["title"] == f"playground/{name}.pdf", made
+        assert kitten.assets[made["source_asset_id"]] == b"%PDF-1.7 handwriting"
+        shot("11-notebooks")
+        tap(name)  # write some more, send again: a version of the same file
+        until("opened again", lambda: len(opened()) == 2 and not get("busy"))
+        assert opened()[1] == opened()[0]
         tap("Upload")
-        until("new version", lambda: len(kitten.versions) == versions + 1 and not get("busy"))
+        until("new version", lambda: len(kitten.versions) == 1 and not get("sending"))
         assert kitten.versions[-1][0] == made["id"] and len(kitten.documents) == count + 1
-        until("kept again", lambda: not get("unsaved"))
+        # ---- a tablet update without these modules: a plain message, the app goes on
+        shutil.rmtree(tmp / "qml/xofm")
+        (tmp / "ui/Native.qml").write_text("import QtQuick\nimport gone.after.update\nItem {}\n")
+        broken = QQuickView()
+        broken.engine().addImportPath(str(tmp / "qml"))
+        broken.setSource(QUrl.fromLocalFile(str(tmp / "screen.qml")))
+        again = broken.rootObject().property("app")
+        end = time.time() + 30
+        while again.property("page") in ("start", "login") and time.time() < end:
+            pause(50)
+        again.go("drawings")
+        assert again.property("page") == "drawings" and "does not let the app" in again.property("note"), again.property("note")
 
     {"account": account, "documents": documents, "drawing": drawing}[part]()
     ours = [p for p in problems if "/ui/" in p]
     if ours:
         sys.exit("QML warnings:\n" + "\n".join(dict.fromkeys(ours)))
     print(f"{part}: ok, {len(kitten.seen)} requests to the stand-in")
-
-
-def walk_items(item):
-    yield item
-    for child in item.childItems():
-        yield from walk_items(child)
-
-
-def check_pdf(data, pages):
-    data.decode("ascii")
-    start = int(re.search(rb"startxref\n(\d+)\n%%EOF\n$", data)[1])
-    assert data[start:start + 4] == b"xref"
-    offsets = re.findall(rb"(\d{10}) 00000 n ", data)
-    for number, at in enumerate(offsets, 1):
-        assert data[int(at):].startswith(b"%d 0 obj" % number), f"object {number}"
-    assert data.count(b"/Type /Page ") == pages
-    for size, body in re.findall(rb"/Length (\d+) >>\nstream\n(.*?)endstream", data, re.S):
-        assert int(size) == len(body)
 
 
 if __name__ == "__main__":
