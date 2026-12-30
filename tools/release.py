@@ -96,8 +96,9 @@ def main():
     parser.add_argument("--publish", action="store_true")
     args = parser.parse_args()
 
-    for test in ("test_ui.py", "test_smartkitten.py"):
-        subprocess.run([sys.executable, ROOT / "tests" / test], check=True)
+    tests = [subprocess.Popen([sys.executable, ROOT / "tests" / test]) for test in ("test_ui.py", "test_smartkitten.py")]
+    if any([test.wait() for test in tests]):
+        sys.exit("a test failed, nothing was built")
     files = build_release(args.version, args.notes, DIST)
     print("built:", *(f.name for f in files))
     if args.publish:

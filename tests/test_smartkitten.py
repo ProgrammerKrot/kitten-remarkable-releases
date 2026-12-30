@@ -271,7 +271,7 @@ case $1 in */documents/*) f=list-${{1##*/}};; */download/*) f=${{1%/pdf}}; f=pdf
 if [ "$out" = - ]; then cat "{posix(web)}/$f"; else cat "{posix(web)}/$f" > "$out"; fi
 """, newline="\n")
     (home / "kc-import.sh").write_text(f'#!/bin/sh\ncp "$1" "{posix(web)}/imported.pdf"; echo "$(basename "$1")" > "{posix(web)}/imported"\n'
-        f'cp "{posix(web)}/list-with-import" "{posix(web)}/list-"; cp "$1" "{posix(web)}/pdf-imported"\n', newline="\n")
+                                          f'cp "{posix(web)}/list-with-import" "{posix(web)}/list-"; cp "$1" "{posix(web)}/pdf-imported"\n', newline="\n")
     (web / "list-with-import").write_text(json.dumps(json.loads((web / "list-").read_text(encoding="utf-8")) + [
         {"Type": "DocumentType", "ID": "imported", "VissibleName": "Photosynthesis.pdf", "fileType": "pdf"}]), encoding="utf-8")
     for script in home.iterdir():
