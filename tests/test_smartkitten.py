@@ -61,10 +61,10 @@ REMARKABLE = {
     "xofm.bindings.qt": {"Unused": ""},
     "xofm.libs.devicescreen": {"DeviceScreenInfo": "property int paperSize: 7"},
     "xofm.libs.library": {"Library": """property var entries: ({})
-    function entryForId(id) { return entries[id] || null; }""",
+    function entryForId(id) { return entries[id] || (/^(n|p|imported)\\d*$/.test(id) ? { id: id, visibleName: "doc " + id, parentId: "" } : null); }""",
                           "LibraryController": """function createDocument(folder, name) {
         const id = "nb-" + (Object.keys(Library.entries).length + 1);
-        Library.entries[id] = { id: id, visibleName: name, parent: folder, lastOpenedPage: 0 };
+        Library.entries[id] = { id: id, visibleName: name, parentId: folder, lastOpenedPage: 0 };
         return id;
     }
     function setOrientation(id, o) { Library.entries[id].portrait = o === Qt.Vertical; }"""},
@@ -153,6 +153,7 @@ class Kitten:
             return 200, made
         if path == "/api/v2/document/versions/create":
             self.versions.append((data["document_id"], self.assets[data["source_asset_id"]]))
+            next(d for d in self.documents if d["id"] == data["document_id"])["source_asset_id"] = data["source_asset_id"]
             return 200, {"id": "v1"}
         if path == "/api/v2/document/files/download":
             return 200, self.assets[data["asset_id"]]
@@ -269,7 +270,10 @@ case $1 in */documents/*) f=list-${{1##*/}};; */download/*) f=${{1%/pdf}}; f=pdf
 [ -f "{posix(web)}/$f" ] || exit 1
 if [ "$out" = - ]; then cat "{posix(web)}/$f"; else cat "{posix(web)}/$f" > "$out"; fi
 """, newline="\n")
-    (home / "kc-import.sh").write_text(f'#!/bin/sh\ncp "$1" "{posix(web)}/imported.pdf"; echo "$(basename "$1")" > "{posix(web)}/imported"\n', newline="\n")
+    (home / "kc-import.sh").write_text(f'#!/bin/sh\ncp "$1" "{posix(web)}/imported.pdf"; echo "$(basename "$1")" > "{posix(web)}/imported"\n'
+        f'cp "{posix(web)}/list-with-import" "{posix(web)}/list-"; cp "$1" "{posix(web)}/pdf-imported"\n', newline="\n")
+    (web / "list-with-import").write_text(json.dumps(json.loads((web / "list-").read_text(encoding="utf-8")) + [
+        {"Type": "DocumentType", "ID": "imported", "VissibleName": "Photosynthesis.pdf", "fileType": "pdf"}]), encoding="utf-8")
     for script in home.iterdir():
         script.chmod(0o755)
 
@@ -374,6 +378,14 @@ def walk(tmp, kitten, shots, part):
         QTest.mouseClick(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
         pause(60)
 
+    def tick(text):
+        """Tap the box in front of a document."""
+        label = next(i for i in walk_items(root) if i.isVisible() and i.property("text") == text)
+        row = label.parentItem()
+        at = row.mapToScene(QPointF(row.height() / 2, row.height() / 2)).toPoint()
+        QTest.mouseClick(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
+        pause(60)
+
     def opened():
         value = screen.property("opened")
         return value.toVariant() if hasattr(value, "toVariant") else value
@@ -456,15 +468,20 @@ def walk(tmp, kitten, shots, part):
         shot("6-sent")
         # the same notebook again: a new version, not a second file ; then a refusal by the server
         count = len(kitten.documents)
-        tap("Meeting notes")
+        tick("Meeting notes")
         tap("Upload 1")
         until("second version", lambda: not get("sending"))
         assert len(kitten.documents) == count and len(kitten.versions) == 1, titles()
         kitten.fail_upload = 1
-        tap("Paper.pdf")
+        tick("Paper.pdf")
         tap("Upload 1")
         until("refusal", lambda: not get("sending"))
         assert get("bad") and "Project storage is full" in get("note"), get("note")
+
+        # ---- one tap opens a document for writing
+        tap("Paper.pdf")
+        until("editor", lambda: len(opened()) == 1 and not get("busy"))
+        assert opened() == ["legacydevice/window/main p1"] and screen.property("appClosed"), opened()
 
         # ---- project files
         tap("Project")
@@ -473,7 +490,6 @@ def walk(tmp, kitten, shots, part):
         shot("7-files")
         tap("Notes")
         tap("todo.md")
-        tap("Read")
         until("text", lambda: get("readerKind") == "text")
         assert list(get("readerPages")) == ["Привет, plan", "second line"]
         shot("8-text")
@@ -481,10 +497,35 @@ def walk(tmp, kitten, shots, part):
         tap("Back")
         tap("playground")
         tap("Photosynthesis.pdf")
-        shot("9-chosen")
-        tap("Put on this tablet")
-        until("import", lambda: "library" in get("note"))
+        until("project file opened", lambda: len(opened()) == 2 and not get("busy"))
+        assert opened()[1] == "legacydevice/window/main imported", opened()
         assert (web / "imported").read_text().strip() == "Photosynthesis.pdf" and (web / "imported.pdf").read_bytes() == b"%PDF-1.4 old"
+        # written on and sent: a new version of the project's file. Tapped again: the same copy, not a second one
+        (web / "pdf-imported").write_bytes(b"%PDF-1.7 with ink")
+        (web / "imported").unlink()
+        root.go("drawings")
+        pause(100)
+        assert [n["id"] for n in get("notebooks")] == ["imported", "p1"], get("notebooks")
+        shot("9-written")
+        count, versions = len(kitten.documents), len(kitten.versions)
+        tap("Upload")
+        until("sent back", lambda: not get("sending"))
+        project_file = next(d for d in kitten.documents if d["title"].endswith("Photosynthesis.pdf"))
+        assert len(kitten.documents) == count and len(kitten.versions) == versions + 1 and kitten.versions[-1][0] == project_file["id"], get("note")
+        assert kitten.assets[project_file["source_asset_id"]] == b"%PDF-1.7 with ink"
+        tap("Project")
+        until("files again", lambda: not get("documentsLoading"))
+        tap("Photosynthesis.pdf")
+        until("same copy", lambda: len(opened()) == 3 and not get("busy"))
+        assert opened()[2] == opened()[1] and not (web / "imported").exists()
+        # ---- changed on the website since: a fresh copy
+        project_file["source_asset_id"] = kitten.add("other", b"%PDF-1.4 newer")["source_asset_id"]
+        root.loadDocuments()
+        until("files reloaded", lambda: not get("documentsLoading"))
+        (web / "list-").write_text((web / "list-with-import").read_text(encoding="utf-8").replace('"imported"', '"n9"'), encoding="utf-8")
+        tap("Photosynthesis.pdf")
+        until("fresh copy", lambda: len(opened()) == 4 and not get("busy"))
+        assert (web / "imported.pdf").read_bytes() == b"%PDF-1.4 newer"
 
     def drawing():
         until("projects", lambda: get("page") == "projects" and ready() and get("projects"))
@@ -538,6 +579,12 @@ def walk(tmp, kitten, shots, part):
     if ours:
         sys.exit("QML warnings:\n" + "\n".join(dict.fromkeys(ours)))
     print(f"{part}: ok, {len(kitten.seen)} requests to the stand-in")
+
+
+def walk_items(item):
+    yield item
+    for child in item.childItems():
+        yield from walk_items(child)
 
 
 if __name__ == "__main__":

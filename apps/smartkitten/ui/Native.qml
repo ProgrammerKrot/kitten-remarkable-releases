@@ -16,6 +16,6 @@ Item {
     }
     function nameOf(id) { // "" when it is not on the tablet any more
         const entry = Library.entryForId(id);
-        return entry ? entry.visibleName : "";
+        return entry && String(entry.parentId) !== "trash" ? entry.visibleName : "";
     }
 }

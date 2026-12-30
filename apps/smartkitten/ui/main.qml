@@ -171,7 +171,7 @@ Rectangle {
                     (memory.sent || {})[key] || null, function (made, error) {
                         const r = Object.assign({}, results);
                         if (error) { failed++; last = error; r[d.id] = "Not sent"; }
-                        else { added++; r[d.id] = "In SmartKitten"; const sent = memory.sent || {}; sent[key] = made.id; remembered("sent", sent); }
+                        else { added++; r[d.id] = "In SmartKitten"; const sent = memory.sent || {}; sent[key] = made.id; memory.sent = sent; const copies = memory.copies || {}; copies[made.id] = { id: d.id, asset: made.asset }; remembered("copies", copies); }
                         results = r;
                         next(i + 1);
                     });
@@ -222,15 +222,32 @@ Rectangle {
             readerPages = lines; readerPager.idx = 0; readerKind = "text";
         });
     }
-    function toLibrary(entry) {
-        say("Sending to this tablet...");
-        Kitten.sendToLibrary(entry.doc.source_asset_id, Kitten.cleanName(entry.name), function (ok, error) {
-            if (error) trouble(error); else say(entry.name + " is in the tablet's library.");
+    function openFile(entry) {
+        say("");
+        if (/\.(pdf|epub)$/i.test(entry.name)) writeOn(entry);
+        else if (entry.kind === "note") { chosen = entry; openText(entry); }
+        else if (entry.kind === "image") { chosen = entry; picture.source = Kitten.imageUrl(entry.doc.source_asset_id); readerKind = "image"; }
+        else say("This type opens only on the website.");
+    }
+    // A project file is written on in a copy on this tablet. The copy is used again until the file changes in the project.
+    function writeOn(entry) {
+        if (busy || sending || !haveEditor()) return;
+        const doc = entry.doc, asset = doc.source_asset_id, to = project.id, copies = memory.copies || {};
+        const copy = copies[doc.id];
+        if (copy && copy.asset === asset && editor.item.nameOf(copy.id) !== "") { write(copy.id, entry.name, "pdf"); return; }
+        busy = true; say("Getting " + entry.name + " from the project...");
+        Kitten.toLibrary(asset, Kitten.cleanName(entry.name), function (id, error) {
+            busy = false;
+            if (error) { trouble(error); return; }
+            copies[doc.id] = { id: id, asset: asset }; memory.copies = copies;
+            // what is written goes back into the same file; an EPUB goes back as a new PDF
+            if (entry.kind === "pdf") { const sent = memory.sent || {}; sent[to + ":" + id] = doc.id; memory.sent = sent; }
+            write(id, entry.name, "pdf");
         });
     }
 
-    // ---------------------------------------------------------------- drawing: a notebook in reMarkable's own editor
-    property var notebooks: []         // made here, newest first: [{ id, name }]
+    // ---------------------------------------------------------------- writing, in reMarkable's own editor
+    property var notebooks: []         // opened from here, newest first: [{ id, name, type }]
     Loader { id: editor; active: false; source: "Native.qml" }
     function haveEditor() {
         editor.active = true;
@@ -240,7 +257,7 @@ Rectangle {
     }
     function loadNotebooks() {         // renamed and deleted ones follow the tablet's library
         if (!haveEditor()) return;
-        notebooks = notebooks.map(function (n) { return { id: n.id, name: editor.item.nameOf(n.id) }; }).filter(function (n) { return n.name !== ""; });
+        notebooks = notebooks.map(function (n) { return { id: n.id, name: editor.item.nameOf(n.id), type: n.type }; }).filter(function (n) { return n.name !== ""; });
     }
     // reMarkable's main screen, the layer of AppLoad windows on it, and our own window
     function tabletScreen() {
@@ -256,13 +273,14 @@ Rectangle {
         let id;
         try { id = editor.item.create(name, screen.main.explorer.rootId().toString()); }
         catch (e) { console.warn("SmartKitten: no new notebook: " + e); trouble({ message: "Could not make a notebook: " + e.message }); return; }
-        notebooks = [{ id: id, name: name }].concat(notebooks);
-        openNotebook(id);
+        write(id, name, "notebook");
     }
-    function openNotebook(id) {
+    function write(id, name, type) {   // open a document of this tablet
         const screen = tabletScreen();
-        if (busy || !screen) return;
+        if (busy || sending) return;
+        if (!screen) { trouble({ message: "The tablet's editor was not found." }); return; }
         busy = true;
+        notebooks = [{ id: id, name: name, type: type }].concat(notebooks.filter(function (n) { return n.id !== id; })).slice(0, 40);
         memory.notebooks = notebooks; memory.page = "drawings"; // come back to this page
         Kitten.saveState(memory, function () {
             busy = false;
@@ -351,7 +369,7 @@ Rectangle {
         property color infoColor: root.dim
         property bool tick: false      // has a tick box
         property bool ticked: false
-        property bool open: false      // chevron
+        property string more: ""       // icon at the end: "right" goes deeper, "pen" opens for writing
         property bool selected: false
         signal tapped
         signal boxTapped
@@ -374,7 +392,7 @@ Rectangle {
         Pic { id: pi; name: ln.pic; anchors { left: box.right; verticalCenter: parent.verticalCenter } }
         Label { anchors { left: pi.right; leftMargin: root.u * 1.6; right: rt.left; rightMargin: root.u; verticalCenter: parent.verticalCenter } text: ln.title; elide: Text.ElideMiddle }
         Label { id: rt; anchors { right: ch.left; rightMargin: root.u; verticalCenter: parent.verticalCenter } text: ln.info; font.pixelSize: root.u * 2; color: ln.infoColor }
-        Pic { id: ch; name: ln.open ? "right" : ""; width: ln.open ? root.u * 2.6 : 1; anchors { right: parent.right; rightMargin: root.u; verticalCenter: parent.verticalCenter } }
+        Pic { id: ch; name: ln.more; width: ln.more ? root.u * 2.6 : 1; anchors { right: parent.right; rightMargin: root.u; verticalCenter: parent.verticalCenter } }
     }
     component Empty: Column {
         property string title: ""
@@ -508,13 +526,13 @@ Rectangle {
                     Repeater {
                         model: library.slice(tabletPager.idx * card.per, (tabletPager.idx + 1) * card.per)
                         delegate: Line {
-                            tick: true; ticked: !!picked[modelData.id]; open: modelData.folder
+                            tick: true; ticked: !!picked[modelData.id]; more: modelData.folder ? "right" : "pen"
                             pic: modelData.folder ? "folder-c" : modelData.type === "notebook" ? "note-c" : "pdf-c"
                             title: modelData.name
                             info: results[modelData.id] || (modelData.folder ? "" : modelData.type)
                             infoColor: results[modelData.id] === "Not sent" ? root.red : results[modelData.id] ? root.green : root.dim
                             onBoxTapped: if (!sending) pick(modelData, !ticked)
-                            onTapped: { if (sending) return; if (modelData.folder) { trail = trail.concat([{ id: modelData.id, name: modelData.name }]); loadLibrary(); } else pick(modelData, !ticked); }
+                            onTapped: { if (sending) return; if (modelData.folder) { trail = trail.concat([{ id: modelData.id, name: modelData.name }]); loadLibrary(); } else write(modelData.id, modelData.name, modelData.type); }
                         }
                     }
                 }
@@ -539,10 +557,9 @@ Rectangle {
                     Repeater {
                         model: entries.slice(filesPager.idx * card.per, (filesPager.idx + 1) * card.per)
                         delegate: Line {
-                            pic: modelData.kind + (modelData.kind === "file" ? "" : "-c"); title: modelData.name; open: modelData.kind === "folder"
+                            pic: modelData.kind + (modelData.kind === "file" ? "" : "-c"); title: modelData.name; more: modelData.kind === "folder" ? "right" : /\.(pdf|epub)$/i.test(modelData.name) ? "pen" : ""
                             info: modelData.doc ? sizeText(modelData.doc.source_size_bytes) + "   " + when(modelData.doc.updated_at) : ""
-                            selected: chosen !== null && modelData.doc !== null && chosen.doc.id === modelData.doc.id
-                            onTapped: { say(""); if (modelData.kind === "folder") openFolder(folder ? folder + "/" + modelData.name : modelData.name); else chosen = modelData; }
+                            onTapped: { if (modelData.kind === "folder") openFolder(folder ? folder + "/" + modelData.name : modelData.name); else openFile(modelData); }
                         }
                     }
                 }
@@ -566,16 +583,16 @@ Rectangle {
                         delegate: Item {
                             width: parent.width; height: root.u * 7.6
                             Line {
-                                width: parent.width - up.width - root.u; pic: "note-c"; title: modelData.name
-                                info: results[modelData.id] || (project && (memory.sent || {})[project.id + ":" + modelData.id] ? "Sent before" : "")
+                                width: parent.width - up.width - root.u; pic: modelData.type === "notebook" ? "note-c" : "pdf-c"; title: modelData.name
+                                info: results[modelData.id] || (project && (memory.sent || {})[project.id + ":" + modelData.id] ? "In this project" : "")
                                 infoColor: results[modelData.id] === "Not sent" ? root.red : results[modelData.id] ? root.green : root.dim
-                                onTapped: if (!sending) openNotebook(modelData.id)
+                                onTapped: write(modelData.id, modelData.name, modelData.type)
                             }
                             Btn { id: up; anchors { right: parent.right; verticalCenter: parent.verticalCenter } off: sending; pic: "upload"; label: "Upload"; onTapped: send([{ id: modelData.id, name: modelData.name, folder: false, dir: "" }]) }
                         }
                     }
                 }
-                Empty { visible: notebooks.length === 0; title: "No notebooks yet"; hint: "Write in the tablet's own editor, then come back here and tap Upload." }
+                Empty { visible: notebooks.length === 0; title: "Nothing written yet"; hint: "Start a notebook, or tap a document in Tablet or Project to write on it. Then come back here and tap Upload." }
             }
 
             // ---- projects
@@ -597,7 +614,7 @@ Rectangle {
                     y: card.listTop - root.u * 2; width: parent.width
                     Repeater {
                         model: projectsPage.list.slice(projectsPager.idx * card.per, (projectsPager.idx + 1) * card.per)
-                        delegate: Line { pic: "folder-c"; title: modelData.name; info: when(modelData.updated_at); open: true; selected: project !== null && project.id === modelData.id; onTapped: if (!sending) openProject(modelData) }
+                        delegate: Line { pic: "folder-c"; title: modelData.name; info: when(modelData.updated_at); more: "right"; selected: project !== null && project.id === modelData.id; onTapped: if (!sending) openProject(modelData) }
                     }
                 }
                 Empty { visible: projectsPage.list.length === 0; title: "No projects here"; hint: "Create one at " + session.server + ", then open this page again." }
@@ -642,7 +659,7 @@ Rectangle {
                 Item {
                     width: parent.width; height: root.u * 6.4
                     Pager { id: tabletPager; visible: page === "tablet" && pages > 1; count: library.length; per: card.per }
-                    Pager { id: filesPager; visible: page === "files" && pages > 1 && !chosen; count: entries.length; per: card.per }
+                    Pager { id: filesPager; visible: page === "files" && pages > 1; count: entries.length; per: card.per }
                     Pager { id: notebooksPager; visible: page === "drawings" && pages > 1; count: notebooks.length; per: card.per }
                     Pager { id: projectsPager; visible: page === "projects" && pages > 1; count: projectsPage.list.length; per: card.per }
                     Row {
@@ -651,14 +668,6 @@ Rectangle {
                         Btn { visible: !sending && library.length > 0; label: library.length > 0 && library.every(function (d) { return picked[d.id]; }) ? "Clear" : "Select all"; onTapped: pickAll() }
                         Btn { visible: !sending; on: true; off: pickedCount === 0; pic: "upload"; label: pickedCount ? "Upload " + pickedCount : "Upload"; onTapped: send(Object.keys(picked).map(function (id) { return picked[id]; })) }
                         Btn { visible: sending; off: stopping; label: stopping ? "Stopping..." : "Stop"; onTapped: stopping = true }
-                    }
-                    Row {
-                        visible: page === "files" && chosen !== null; spacing: root.u
-                        Btn { visible: chosen !== null && chosen.kind === "note"; on: true; label: "Read"; onTapped: openText(chosen) }
-                        Btn { visible: chosen !== null && chosen.kind === "image"; on: true; label: "View"; onTapped: { picture.source = Kitten.imageUrl(chosen.doc.source_asset_id); readerKind = "image"; } }
-                        Btn { visible: chosen !== null && /\.(pdf|epub)$/i.test(chosen.name); on: true; pic: "tablet"; label: "Put on this tablet"; onTapped: toLibrary(chosen) }
-                        Label { visible: chosen !== null && chosen.kind === "file" && !/\.epub$/i.test(chosen.name); height: root.u * 6.4; verticalAlignment: Text.AlignVCenter; text: "This type opens only on the website."; color: root.dim }
-                        Btn { label: "Cancel"; onTapped: chosen = null }
                     }
                 }
             }
@@ -670,7 +679,7 @@ Rectangle {
         anchors.fill: parent
         visible: readerKind !== ""
         MouseArea { anchors.fill: parent }
-        Btn { id: rb; x: root.u * 2; y: root.u * 2; pic: "left"; label: "Back"; onTapped: { readerKind = ""; picture.source = ""; readerPages = []; } }
+        Btn { id: rb; x: root.u * 2; y: root.u * 2; pic: "left"; label: "Back"; onTapped: { readerKind = ""; picture.source = ""; readerPages = []; chosen = null; } }
         Label { anchors { left: rb.right; leftMargin: root.u * 2; right: parent.right; rightMargin: root.u * 2; verticalCenter: rb.verticalCenter } text: chosen ? chosen.name : ""; font.bold: true }
         Column {
             x: root.u * 4; y: root.u * 12; width: parent.width - root.u * 8

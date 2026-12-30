@@ -98,16 +98,35 @@ function storeProjectPdf(projectId, folder, name, libraryId, documentId, done) {
         request("upload?" + query({ project: projectId, name: fileName(path), doc: libraryId }), "", function (asset, error) {
             if (error) { done(null, error); return; }
             if (existing) createDocumentVersion({ document_id: existing.id, source_asset_id: asset.id, version_kind: "working", change_reason: "file_upload" },
-                function (v, error) { done(error ? null : { id: existing.id, title: path }, error); });
+                function (v, error) { done(error ? null : { id: existing.id, title: path, asset: asset.id }, error); });
             else createDocumentFromAsset({ asset_id: asset.id, document_type: "pdf", title: path },
-                function (d, error) { done(error ? null : { id: d.id, title: path }, error); });
+                function (d, error) { done(error ? null : { id: d.id, title: path, asset: asset.id }, error); });
         });
     });
 }
 
 function readText(assetId, done) { request("file?" + query({ asset: assetId, to: "text" }), null, done, { text: true }); }
 function imageUrl(assetId) { return BASE + "file?" + query({ asset: assetId, to: "image" }); }
-function sendToLibrary(assetId, name, done) { request("file?" + query({ asset: assetId, to: "library", name: name }), null, done); }
+// Puts a project file into this tablet's library: done(id of the new document)
+function toLibrary(assetId, name, done) {
+    library("", function (before, error) {
+        if (error) { done(null, error); return; }
+        const old = {};
+        before.forEach(function (d) { old[d.id] = true; });
+        request("file?" + query({ asset: assetId, to: "library", name: name }), null, function (ok, error) {
+            if (error) { done(null, error); return; }
+            (function look(tries) {
+                library("", function (after, error) {
+                    const added = (after || []).filter(function (d) { return !d.folder && !old[d.id]; });
+                    const made = added.filter(function (d) { return d.name.replace(/\.(pdf|epub)$/i, "") === name.replace(/\.(pdf|epub)$/i, ""); })[0] || added[0];
+                    if (made) done(made.id, null);
+                    else if (tries > 1) look(tries - 1);
+                    else done(null, error || { status: 0, message: name + " is in My files. Open it from there.", signedOut: false });
+                });
+            })(8);
+        });
+    });
+}
 
 // ---- this tablet
 function getMyTablets(done) { call("remarkable/pdf/tablets/mine", "", done); }
@@ -139,7 +158,7 @@ function collect(picked, done) {
 function cleanName(name) { return name.replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "Untitled"; }
 function pdfName(name) { return cleanName(name.replace(/\.(pdf|epub)$/i, "")) + ".pdf"; }
 
-// what the app remembers between runs: the chosen project, the notebooks made here, and which project file each tablet document became,
+// what the app remembers between runs: the chosen project, what was written on here, which project file each tablet document became
 // so sending a notebook again makes a new version of that file and not a second copy
 function readState(done) { request("state", null, function (state) { done(state || {}); }); }
 function saveState(state, done) { request("state", state, done || function () {}); }

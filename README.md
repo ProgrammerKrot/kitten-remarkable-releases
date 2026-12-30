@@ -43,10 +43,11 @@ Kitten-Remarkable repo over USB, as before.
 
 A tile of its own next to KittyCat. You sign in to your SmartKitten account and work with your projects:
 
-- **Tablet**: tick notebooks, PDFs or whole folders of this tablet and upload them to the project as PDF. The same
+- **Tablet**: tap a document to write on it in reMarkable's own editor. Tick notebooks, PDFs or whole folders of this tablet and upload them to the project as PDF. The same
   document sent again becomes a new version of the same file. Needs Settings > Storage > USB web interface.
-- **Project**: the project's files. Read notes, view pictures, put a PDF or EPUB on this tablet.
-- **Draw**: makes a notebook and opens it in reMarkable's own editor. Come back to the app and tap Upload to send it.
+- **Project**: the project's files. Tap a PDF or EPUB to get it on this tablet and write on it; a PDF goes back as a new
+  version of the same file. Tap notes to read them and pictures to view them.
+- **Draw**: starts a notebook in the same editor, and lists what was opened from the app, each with its Upload button.
   `Native.qml` is the only file that calls reMarkable's modules; it follows OS 3.29.
 - **Account**: connect this tablet to the account, log out.
 
