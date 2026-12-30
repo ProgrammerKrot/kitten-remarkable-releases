@@ -92,7 +92,7 @@ Rectangle {
 
     // ---------------------------------------------------------------- navigation
     function go(p) {
-        say(""); keyboard = ""; chosen = null; armed = "";
+        say(""); keyboard = ""; chosen = null; armed = ""; pending = null;
         if (p === "files" && !project) p = "projects";
         page = p;
         if (p === "tablet") loadLibrary();
@@ -104,7 +104,8 @@ Rectangle {
     function loadProjects(then) {
         Kitten.findProjects(function (r, error) {
             if (error) { trouble(error); return; }
-            projects = r.items.filter(function (p) { return !p.archived_at; });
+            const found = r.items.filter(function (p) { return !p.archived_at; });
+            if (JSON.stringify(found) !== JSON.stringify(projects)) projects = found; // a list under the finger stays as it is
             if (then) then();
         });
     }
@@ -147,11 +148,17 @@ Rectangle {
         library.forEach(function (d) { if (all) delete next[d.id]; else next[d.id] = { id: d.id, name: d.name, folder: d.folder, dir: trailPath() }; });
         picked = next; pickedCount = Object.keys(next).length;
     }
-    function send(items) {
+    property var pending: null         // what Upload was tapped for, while the project is being chosen
+    function folderIn(p) { return project && p.id === project.id && folder ? folder : Kitten.UPLOAD_FOLDER; }
+    function ask(items) {
         if (sending || !items.length) return;
-        if (!project) { go("projects"); return; }
-        sending = true; stopping = false; say("Reading the library...");
-        const to = project, base = folder || Kitten.UPLOAD_FOLDER;
+        say(""); whereTo.space = project ? project.space_type : "personal"; wherePager.idx = 0;
+        pending = items; loadProjects(null);
+    }
+    function send(items, to) {
+        if (sending || !items.length) return;
+        pending = null; sending = true; stopping = false; say("Reading the library...");
+        const base = folderIn(to);
         Kitten.collect(items, function (list, error) {
             if (error) { sending = false; trouble(error); return; }
             const seen = {};
@@ -394,6 +401,16 @@ Rectangle {
         Label { id: rt; anchors { right: ch.left; rightMargin: root.u; verticalCenter: parent.verticalCenter } text: ln.info; font.pixelSize: root.u * 2; color: ln.infoColor }
         Pic { id: ch; name: ln.more; width: ln.more ? root.u * 2.6 : 1; anchors { right: parent.right; rightMargin: root.u; verticalCenter: parent.verticalCenter } }
     }
+    component Spaces: Row {            // personal, shared, organization
+        id: sp
+        property string space: ""
+        signal picked(string s)
+        spacing: root.u
+        Repeater {
+            model: [["personal", "Personal"], ["shared", "Shared"], ["organization", "Organization"]]
+            delegate: Btn { on: sp.space === modelData[0]; label: modelData[1] + "  " + projects.filter(function (p) { return p.space_type === modelData[0]; }).length; onTapped: sp.picked(modelData[0]) }
+        }
+    }
     component Empty: Column {
         property string title: ""
         property string hint: ""
@@ -517,11 +534,7 @@ Rectangle {
                 visible: page === "tablet"
                 Label { id: tt; text: trail.length ? trail[trail.length - 1].name : "Documents on this tablet"; width: parent.width - root.u * 20; font { pixelSize: root.u * 3.4; bold: true } }
                 Btn { anchors.right: parent.right; y: -root.u * 0.8; visible: trail.length > 0; pic: "left"; label: "Back"; onTapped: { trail = trail.slice(0, -1); loadLibrary(); } }
-                Row {
-                    y: root.u * 7; spacing: root.u * 1.4
-                    Label { text: "Goes to"; color: root.dim; anchors.verticalCenter: parent.verticalCenter }
-                    Btn { pic: "folder-c"; label: project ? project.name.slice(0, 22) + " / " + (folder || Kitten.UPLOAD_FOLDER).slice(-22) : "Choose a project"; off: sending; onTapped: go(project ? "files" : "projects") }
-                }
+                Label { y: root.u * 8.6; width: parent.width; text: "Tap to write. Tick and tap Upload to send to a project."; color: root.dim }
                 Column {
                     y: card.listTop - root.u * 2; width: parent.width
                     Repeater {
@@ -589,7 +602,7 @@ Rectangle {
                                 infoColor: results[modelData.id] === "Not sent" ? root.red : results[modelData.id] ? root.green : root.dim
                                 onTapped: write(modelData.id, modelData.name, modelData.type)
                             }
-                            Btn { id: up; anchors { right: parent.right; verticalCenter: parent.verticalCenter } off: sending; pic: "upload"; label: "Upload"; onTapped: send([{ id: modelData.id, name: modelData.name, folder: false, dir: "" }]) }
+                            Btn { id: up; anchors { right: parent.right; verticalCenter: parent.verticalCenter } off: sending; pic: "upload"; label: "Upload"; onTapped: ask([{ id: modelData.id, name: modelData.name, folder: false, dir: "" }]) }
                         }
                     }
                 }
@@ -604,13 +617,7 @@ Rectangle {
                 property string space: "personal"
                 readonly property var list: projects.filter(function (p) { return p.space_type === space; })
                 Label { text: "Projects"; font { pixelSize: root.u * 3.4; bold: true } }
-                Row {
-                    y: root.u * 7; spacing: root.u
-                    Repeater {
-                        model: [["personal", "Personal"], ["shared", "Shared"], ["organization", "Organization"]]
-                        delegate: Btn { on: projectsPage.space === modelData[0]; label: modelData[1] + "  " + projects.filter(function (p) { return p.space_type === modelData[0]; }).length; onTapped: { projectsPage.space = modelData[0]; projectsPager.idx = 0; } }
-                    }
-                }
+                Spaces { y: root.u * 7; space: projectsPage.space; onPicked: function (s) { projectsPage.space = s; projectsPager.idx = 0; } }
                 Column {
                     y: card.listTop - root.u * 2; width: parent.width
                     Repeater {
@@ -667,11 +674,44 @@ Rectangle {
                         anchors.right: parent.right; spacing: root.u
                         visible: page === "tablet"
                         Btn { visible: !sending && library.length > 0; label: library.length > 0 && library.every(function (d) { return picked[d.id]; }) ? "Clear" : "Select all"; onTapped: pickAll() }
-                        Btn { visible: !sending; on: true; off: pickedCount === 0; pic: "upload"; label: pickedCount ? "Upload " + pickedCount : "Upload"; onTapped: send(Object.keys(picked).map(function (id) { return picked[id]; })) }
+                        Btn { visible: !sending; on: true; off: pickedCount === 0; pic: "upload"; label: pickedCount ? "Upload " + pickedCount : "Upload"; onTapped: ask(Object.keys(picked).map(function (id) { return picked[id]; })) }
                         Btn { visible: sending; off: stopping; label: stopping ? "Stopping..." : "Stop"; onTapped: stopping = true }
                     }
                 }
             }
+        }
+    }
+
+    // ================================================================ which project an upload goes to
+    Rectangle {
+        id: whereTo
+        anchors.fill: parent
+        visible: pending !== null && page !== "login"
+        property string space: "personal"
+        readonly property int per: Math.max(3, Math.floor((height - root.u * 36) / (root.u * 7.6)))
+        // the open project comes first, the others in the website's order (sort() here does not keep it)
+        function part(open) { return projects.filter(function (p) { return p.space_type === space && (project !== null && p.id === project.id) === open; }); }
+        readonly property var list: part(true).concat(part(false))
+        MouseArea { anchors.fill: parent }
+        Item {
+            anchors { fill: parent; margins: root.u * 4 }
+            Label { text: "Send to which project?"; width: parent.width - root.u * 20; font { pixelSize: root.u * 3.4; bold: true } }
+            Btn { anchors.right: parent.right; y: -root.u * 0.8; pic: "close"; label: "Cancel"; onTapped: pending = null }
+            Label { y: root.u * 6; width: parent.width; color: root.dim; elide: Text.ElideMiddle; text: !pending ? "" : pending.length === 1 ? pending[0].name : pending.length + " items" }
+            Spaces { y: root.u * 11; space: whereTo.space; onPicked: function (s) { whereTo.space = s; wherePager.idx = 0; } }
+            Column {
+                y: root.u * 20; width: parent.width
+                Repeater {
+                    model: whereTo.list.slice(wherePager.idx * whereTo.per, (wherePager.idx + 1) * whereTo.per)
+                    delegate: Line {
+                        pic: "folder-c"; title: modelData.name; more: "upload"; selected: project !== null && project.id === modelData.id
+                        info: selected ? "open now, folder " + folderIn(modelData).slice(-24) : when(modelData.updated_at)
+                        onTapped: send(pending || [], modelData)
+                    }
+                }
+            }
+            Empty { visible: whereTo.list.length === 0; title: "No projects here"; hint: "Create one at " + session.server + "." }
+            Pager { id: wherePager; anchors.bottom: parent.bottom; count: whereTo.list.length; per: whereTo.per }
         }
     }
 

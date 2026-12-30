@@ -85,6 +85,7 @@ class Kitten:
         self.access, self.refresh, self.serial, self.seen, self.refreshes = None, None, 0, [], 0
         self.fail_upload = 0
         self.filenames = []
+        self.homes = {}  # asset -> project it was uploaded to
         self.assets, self.documents, self.versions, self.tablets = {}, [], [], []
         self.projects = [
             {"id": 7, "name": "Biology seminar", "space_type": "personal", "archived_at": None, "updated_at": "2026-12-01T10:00:00Z"},
@@ -95,10 +96,10 @@ class Kitten:
         self.add("links.tr", b"{}")
         self.add("Empty/.folder", b"")
 
-    def add(self, title, data):
+    def add(self, title, data, project=7):
         self.serial += 1
         self.assets[f"a{self.serial}"] = data
-        self.documents.append({"id": f"d{self.serial}", "project_id": 7, "title": title, "source_asset_id": f"a{self.serial}",
+        self.documents.append({"id": f"d{self.serial}", "project_id": project, "title": title, "source_asset_id": f"a{self.serial}",
                                "source_size_bytes": len(data), "updated_at": "2026-12-03T09:00:00Z"})
         return self.documents[-1]
 
@@ -133,8 +134,9 @@ class Kitten:
                 fields[re.search(rb' name="([^"]+)"', head)[1].decode()] = data
                 if b"filename=" in head:
                     self.filenames.append(re.search(rb'filename="([^"]+)"', head)[1].decode())
-            assert fields["create_document"] == b"false" and fields["asset_kind"] == b"source" and fields["project_id"] == b"7"
+            assert fields["create_document"] == b"false" and fields["asset_kind"] == b"source" 
             self.serial += 1
+            self.homes[f"a{self.serial}"] = int(fields["project_id"])
             self.assets[f"a{self.serial}"] = fields["file"]
             return 200, {"id": f"a{self.serial}", "size_bytes": len(fields["file"])}
         data = json.loads(body or b"{}")
@@ -148,7 +150,7 @@ class Kitten:
             return 404, {"detail": "Not Found"}  # like an older backend
         if path == "/api/v2/document/documents/create-from-file":
             assert data["document_type"] == "pdf"
-            made = self.add(data["title"], self.assets[data["asset_id"]])
+            made = self.add(data["title"], self.assets[data["asset_id"]], self.homes[data["asset_id"]])
             made["source_asset_id"] = data["asset_id"]
             return 200, made
         if path == "/api/v2/document/versions/create":
@@ -396,6 +398,13 @@ def walk(tmp, kitten, shots, part):
         QTest.mouseClick(view, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, at)
         pause(60)
 
+    def upload(button, name="Biology seminar"):
+        """Tap Upload, then the project in the list that opens."""
+        tap(button)
+        until("project choice", lambda: get("pending") is not None)
+        tap(name, -1)  # the last one: the header shows the name of the open project too
+        assert get("pending") is None
+
     def opened():
         value = screen.property("opened")
         return value.toVariant() if hasattr(value, "toVariant") else value
@@ -480,11 +489,20 @@ def walk(tmp, kitten, shots, part):
         until("projects again", lambda: get("page") == "projects" and ready())
         tap("Biology seminar")
         until("back in the first project", lambda: get("project")["id"] == 7 and get("page") == "tablet" and len(get("library") or []) == 3)
-        kitten.projects = few
+        kitten.projects = few[1:] + kitten.projects[3:] + few[:1]  # the open one last
         tap("Select all")
         kitten.access = "expired"
         shot("5-picked")
         tap("Upload 3")
+        until("project choice", lambda: get("pending") is not None and get("projects")[-1]["name"] == "Biology seminar")
+        pause(300)
+        names = [p["name"] for p in kitten.projects if p["space_type"] == "personal" and not p["archived_at"]]
+        rows = [i.property("text") for i in walk_items(root) if i.isVisible() and i.property("text") in names]
+        assert rows[-6:] == ["Biology seminar", "new", "ad", "Study together", "2", "TestPrepMat"], rows
+        shot("5-which-project")
+        tap("Cancel")
+        assert get("pending") is None and not get("sending") and get("pickedCount") == 3
+        upload("Upload 3")
         until("documents sent", lambda: not get("sending"), 120)
         assert get("note") == "4 of 4 sent to Biology seminar.", get("note")
         assert kitten.refreshes == 1 and f"access={kitten.access}" in session.read_text()
@@ -497,12 +515,21 @@ def walk(tmp, kitten, shots, part):
         # the same notebook again: a new version, not a second file ; then a refusal by the server
         count = len(kitten.documents)
         tick("Meeting notes")
-        tap("Upload 1")
+        upload("Upload 1")
         until("second version", lambda: not get("sending"))
         assert len(kitten.documents) == count and len(kitten.versions) == 1, titles()
+        # the same notebook to another project: a file of its own there, and the open project stays open
+        tick("Meeting notes")
+        tap("Upload 1")
+        until("project choice", lambda: get("pending") is not None)
+        tap("Shared  1", -1)
+        tap("Team", -1)
+        until("sent to the other project", lambda: not get("sending") and "1 of 1 sent to Team." == get("note"))
+        there = [d["title"] for d in kitten.documents if d["project_id"] == 8]
+        assert there == ["playground/Meeting notes.pdf"] and get("project")["id"] == 7 and len(kitten.versions) == 1, there
         kitten.fail_upload = 1
         tick("Paper.pdf")
-        tap("Upload 1")
+        upload("Upload 1")
         until("refusal", lambda: not get("sending"))
         assert get("bad") and "Project storage is full" in get("note"), get("note")
 
@@ -513,7 +540,7 @@ def walk(tmp, kitten, shots, part):
 
         # ---- project files
         tap("Files")
-        until("files", lambda: len(get("documents") or []) == len(kitten.documents))
+        until("files", lambda: len(get("documents") or []) == len([d for d in kitten.documents if d["project_id"] == 7]))
         assert [e["name"] for e in get("entries")] == ["Empty", "Notes", "playground"], get("entries")
         shot("7-files")
         tap("Notes")
@@ -536,7 +563,7 @@ def walk(tmp, kitten, shots, part):
         assert [n["id"] for n in get("notebooks")] == ["imported", "p1"], get("notebooks")
         shot("9-written")
         count, versions = len(kitten.documents), len(kitten.versions)
-        tap("Upload")
+        upload("Upload")
         until("sent back", lambda: not get("sending"))
         project_file = next(d for d in kitten.documents if d["title"].endswith("Photosynthesis.pdf"))
         assert len(kitten.documents) == count and len(kitten.versions) == versions + 1 and kitten.versions[-1][0] == project_file["id"], get("note")
@@ -574,12 +601,12 @@ def walk(tmp, kitten, shots, part):
         assert [d["name"] for d in get("library")] == ["Lectures", "Meeting notes", "Paper.pdf", 'Say "hi" \\ {x}'], get("library")
         shot("13-interface-off")
         tick('Say "hi" \\ {x}')
-        tap("Upload 1")
+        upload("Upload 1")
         until("clean PDF sent", lambda: not get("sending") and "1 of 1 sent" in get("note"))
         assert kitten.assets[kitten.documents[-1]["source_asset_id"]] == b"%PDF-1.5 clean"
         count, versions = len(kitten.documents), len(kitten.versions)
         tick("Paper.pdf")
-        tap("Upload 1")
+        upload("Upload 1")
         until("ink not lost", lambda: not get("sending") and "failed" in get("note"))
         assert "USB web interface" in get("note") and (len(kitten.documents), len(kitten.versions)) == (count, versions), get("note")
 
@@ -605,7 +632,7 @@ def walk(tmp, kitten, shots, part):
         until("back on the page", lambda: get("page") == "drawings" and len(get("notebooks") or []) == 1)
         until("quiet", ready)
         count = len(kitten.documents)
-        tap("Upload")
+        upload("Upload")
         until("notebook sent", lambda: not get("sending") and "1 of 1 sent" in get("note"))
         made = kitten.documents[-1]
         assert len(kitten.documents) == count + 1 and made["title"] == f"playground/{name}.pdf", made
@@ -614,7 +641,7 @@ def walk(tmp, kitten, shots, part):
         tap(name)  # write some more, send again: a version of the same file
         until("opened again", lambda: len(opened()) == 2 and not get("busy"))
         assert opened()[1] == opened()[0]
-        tap("Upload")
+        upload("Upload")
         until("new version", lambda: len(kitten.versions) == 1 and not get("sending"))
         assert kitten.versions[-1][0] == made["id"] and len(kitten.documents) == count + 1
         # ---- a tablet update without these modules: a plain message, the app goes on

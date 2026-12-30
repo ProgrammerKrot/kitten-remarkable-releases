@@ -43,8 +43,8 @@ Kitten-Remarkable repo over USB, as before.
 
 A tile of its own next to KittyCat. You sign in to your SmartKitten account and work with your projects:
 
-- **Tablet**: tap a document to write on it in reMarkable's own editor. Tick notebooks, PDFs or whole folders of this tablet and upload them to the project as PDF. The same
-  document sent again becomes a new version of the same file. Handwriting is drawn into the PDF by
+- **Tablet**: tap a document to write on it in reMarkable's own editor. Tick notebooks, PDFs or whole folders of this tablet and upload them as PDF; Upload asks which project. The same
+  document sent again to a project becomes a new version of the same file. Handwriting is drawn into the PDF by
   reMarkable, which needs Settings > Storage > USB web interface; a PDF without any is sent without it.
 - **Projects**: all your projects; tap one to work in it. The app reopens the last one.
 - **Files**: the project's files. Tap a PDF or EPUB to get it on this tablet (this needs the USB web interface too) and write on it; a PDF goes back as a new
