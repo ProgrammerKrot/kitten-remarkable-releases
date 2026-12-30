@@ -23,7 +23,8 @@ must be installed, and the signing key must be in `~/.ssh/kitten_remarkable_upda
 
 | Changed | Effect on the tablet |
 |---|---|
-| Menu, SmartKitten app, scripts | close the app and open it again |
+| Scripts | nothing, they are read on every request |
+| Menu, SmartKitten app | an update restarts the reMarkable UI. After copying by hand: close all apps and tap Reload in AppLoad; opening the app again is not enough |
 | An app that was not there before | its KittyCat tile offers to restart the screen once; an update does it by itself |
 | `kitten-send.qmd` | the reMarkable UI restarts, the screen is blank for a moment |
 

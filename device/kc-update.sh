@@ -126,8 +126,8 @@ apply() {
     restart=app
     while IFS= read -r f; do
         case $f in *.qmd|*.so) cmp -s "$W/files/$f" "$ROOT/$f" || restart=ui;;
-            # AppLoad sees a new or changed manifest only after a restart
-            */appload/*/manifest.json) cmp -s "$W/files/$f" "$ROOT/$f" || restart=ui;; esac
+            # until a restart AppLoad does not see a new manifest, and Qt goes on showing the old screens of an app
+            */appload/*/manifest.json|*/appload/*/resources.rcc) cmp -s "$W/files/$f" "$ROOT/$f" || restart=ui;; esac
         if [ -f "$ROOT/$f" ]; then
             mkdir -p "$(dirname "$U/prev/files/$f")" && cp -p "$ROOT/$f" "$U/prev/files/$f" ||
                 fail "Cannot keep the old version, nothing was changed"
