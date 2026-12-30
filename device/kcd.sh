@@ -12,6 +12,7 @@
 MODE=${1:-local}
 KC=${KC_HOME:-/home/root/kittycat}   # the overrides are for tests
 WEB=${KC_WEB:-http://10.11.99.1}
+LIB=${KC_LIB:-/home/root/.local/share/remarkable/xochitl}
 TMP=${KC_TMP:-/tmp/kc}; mkdir -p "$TMP"
 PATH=$KC:/home/root/xovi:/opt/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
@@ -114,6 +115,29 @@ screen_bmp() { # top-down 32 bit BMP, width = stride/4 (the last 12 px of each r
       le32 40; le32 $w; le32 $((0 - FB_H)); le16 1; le16 32; le32 0; le32 $size; le32 2835; le32 2835; le32 0; le32 0
       fbdump; } | gzip -1
     exit 0
+}
+
+# ---------------------------------------------------------------- library
+# One folder of the library ("" = My files), with the names the USB web interface uses. It is read from
+# xochitl's own files, so that the interface can stay off. Names are copied as the JSON strings they are.
+library() {
+    ls "$LIB" 2>/dev/null | sed -n 's/\.metadata$//p' | awk -v dir="$LIB" -v want="$1" '
+        function str(key) { # the JSON string after "key":
+            if (!match(text, "\"" key "\"[ \t]*:[ \t]*\"([^\"\\\\]|\\\\.)*\"")) return "\"\""
+            s = substr(text, RSTART, RLENGTH); sub("^\"" key "\"[ \t]*:[ \t]*", "", s); return s
+        }
+        function slurp(file) { text = ""; while ((getline line < file) > 0) text = text line " "; close(file) }
+        BEGIN { printf "[" }
+        {
+            slurp(dir "/" $0 ".metadata")
+            if (text ~ /"deleted"[ \t]*:[ \t]*true/ || str("parent") != "\"" want "\"") next
+            type = str("type"); name = str("visibleName")
+            if (type != "\"CollectionType\"" && type != "\"DocumentType\"") next
+            printf "%s{\"ID\":\"%s\",\"Parent\":\"%s\",\"Type\":%s,\"VissibleName\":%s", (n++ ? "," : ""), $0, want, type, name
+            if (type == "\"DocumentType\"") { slurp(dir "/" $0 ".content"); printf ",\"fileType\":%s", str("fileType") }
+            printf "}"
+        }
+        END { printf "]" }'
 }
 
 # ---------------------------------------------------------------- status
@@ -245,8 +269,7 @@ EOF
 # ---- library through xochitl's own USB web interface
 /docs)
     id=$(q id); case $id in *[!0-9a-fA-F-]*) deny "400 Bad Request" "bad id";; esac
-    out=$(wget -q -T 8 -O - "$WEB/documents/$id" 2>/dev/null) || deny "502 Bad Gateway" "USB web interface is off (Settings > Storage > USB web interface)"
-    json "$out";;
+    json "$(library "$id")";;
 
 /docs/pdf)
     id=$(q id); case $id in ""|*[!0-9a-fA-F-]*) deny "400 Bad Request" "bad id";; esac

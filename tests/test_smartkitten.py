@@ -228,6 +228,13 @@ class TabletServer(socketserver.ThreadingTCPServer):
     daemon_threads = True
 
 
+def entry(folder, kind, ident, name, file_type, parent, deleted=False):
+    """A document or folder as xochitl keeps it."""
+    (folder / f"{ident}.metadata").write_text(json.dumps(
+        {"deleted": deleted, "lastModified": "1", "parent": parent, "type": kind, "visibleName": name}, indent=4, ensure_ascii=False), encoding="utf-8")
+    (folder / f"{ident}.content").write_text(json.dumps({"extraMetadata": {}, "fileType": file_type} if file_type else {"tags": []}, indent=4))
+
+
 def start_backends(tmp, kitten, signed_in):
     run = lambda *cmd: subprocess.run(cmd, check=True, capture_output=True)  # noqa: E731
     cert, key = tmp / "cert.pem", tmp / "key.pem"
@@ -255,25 +262,28 @@ def start_backends(tmp, kitten, signed_in):
         (home / "smartkitten").mkdir()
         kitten.tokens()
         (home / "smartkitten/session").write_text(f"server=https://localhost:{port}\naccess={kitten.access}\nrefresh={kitten.refresh}\n", newline="\n")
-    # the tablet's own web interface and importer
+    # the tablet's own files, web interface and importer ; the interface answers nothing while web/off exists
     web = tmp / "web"
     web.mkdir()
+    (tmp / "lib").mkdir()
     for folder, items in LIBRARY.items():
-        (web / f"list-{folder}").write_text(json.dumps([{"Type": t, "ID": i, "VissibleName": n, "fileType": f} for t, i, n, f in items]),
-                                            encoding="utf-8")
+        for kind, ident, name, file_type in items:
+            entry(tmp / "lib", kind, ident, name, file_type, folder)
         for kind, ident, _, _ in items:
             if kind == "DocumentType":
                 (web / f"pdf-{ident}").write_bytes(b"%PDF-1.7 " + ident.encode() + bytes(range(256)) * 40)
     (home / "wget").write_text(f"""#!/bin/sh
 while [ $# -gt 1 ]; do case $1 in -O) out=$2; shift;; esac; shift; done
-case $1 in */documents/*) f=list-${{1##*/}};; */download/*) f=${{1%/pdf}}; f=pdf-${{f##*/}};; esac
-[ -f "{posix(web)}/$f" ] || exit 1
+case $1 in */download/*) f=${{1%/pdf}}; f=pdf-${{f##*/}};; esac
+[ -f "{posix(web)}/$f" ] && [ ! -f "{posix(web)}/off" ] || exit 1
 if [ "$out" = - ]; then cat "{posix(web)}/$f"; else cat "{posix(web)}/$f" > "$out"; fi
 """, newline="\n")
-    (home / "kc-import.sh").write_text(f'#!/bin/sh\ncp "$1" "{posix(web)}/imported.pdf"; echo "$(basename "$1")" > "{posix(web)}/imported"\n'
-                                          f'cp "{posix(web)}/list-with-import" "{posix(web)}/list-"; cp "$1" "{posix(web)}/pdf-imported"\n', newline="\n")
-    (web / "list-with-import").write_text(json.dumps(json.loads((web / "list-").read_text(encoding="utf-8")) + [
-        {"Type": "DocumentType", "ID": "imported", "VissibleName": "Photosynthesis.pdf", "fileType": "pdf"}]), encoding="utf-8")
+    entry(web, "DocumentType", "imported", "Photosynthesis.pdf", "pdf", "")
+    (home / "kc-import.sh").write_text(f"""#!/bin/sh
+[ ! -f "{posix(web)}/off" ] || {{ echo "upload failed: no answer (is USB web interface on?)"; exit 1; }}
+cp "$1" "{posix(web)}/imported.pdf"; cp "$1" "{posix(web)}/pdf-imported"; echo "$(basename "$1")" > "{posix(web)}/imported"
+cp "{posix(web)}/imported.content" "{posix(web)}/imported.metadata" "{posix(tmp / 'lib')}/"
+""", newline="\n")
     for script in home.iterdir():
         script.chmod(0o755)
 
@@ -282,7 +292,7 @@ if [ "$out" = - ]; then cat "{posix(web)}/$f"; else cat "{posix(web)}/$f" > "$ou
     tablet.shell = [shell, "sh"] if shell.endswith("busybox") else [shell]
     tablet.script = posix(home / "kcd.sh")
     tablet.env = dict(os.environ, KC_HOME=posix(home), KC_TMP=posix(tmp / "t"), SK_RAM=posix(tmp / "ram"),
-                      KITTEN_ENV=posix(tmp / "kitten.env"), SSL_CERT_FILE=posix(cert), KC_WEB="http://stub")
+                      KITTEN_ENV=posix(tmp / "kitten.env"), SSL_CERT_FILE=posix(cert), KC_WEB="http://stub", KC_LIB=posix(tmp / "lib"))
     threading.Thread(target=tablet.serve_forever, daemon=True).start()
     # the app as it is, except for the port
     shutil.copytree(ROOT / "apps/smartkitten/ui", tmp / "ui")
@@ -540,10 +550,38 @@ def walk(tmp, kitten, shots, part):
         project_file["source_asset_id"] = kitten.add("other", b"%PDF-1.4 newer")["source_asset_id"]
         root.loadDocuments()
         until("files reloaded", lambda: not get("documentsLoading"))
-        (web / "list-").write_text((web / "list-with-import").read_text(encoding="utf-8").replace('"imported"', '"n9"'), encoding="utf-8")
+        for kind in ("metadata", "content"):
+            (tmp / f"lib/imported.{kind}").replace(tmp / f"lib/n9.{kind}")
         tap("Photosynthesis.pdf")
         until("fresh copy", lambda: len(opened()) == 4 and not get("busy"))
         assert (web / "imported.pdf").read_bytes() == b"%PDF-1.4 newer"
+
+        # ---- the USB web interface is off: the library is there, and a PDF nobody wrote in can be sent
+        (web / "off").touch()
+        lib = tmp / "lib"
+        for thing in lib.glob("*imported*"):
+            thing.unlink()
+        (lib / "n9.metadata").unlink()
+        entry(lib, "DocumentType", "a1", 'Say "hi" \\ {x}', "pdf", "")
+        entry(lib, "DocumentType", "a2", "Thrown away", "pdf", "trash")
+        entry(lib, "DocumentType", "a3", "Gone", "pdf", "", deleted=True)
+        (lib / "a1.pdf").write_bytes(b"%PDF-1.5 clean")
+        (lib / "p1.pdf").write_bytes(b"%PDF-1.5 without its ink")
+        (lib / "p1").mkdir()
+        (lib / "p1/page.rm").write_bytes(b"ink")
+        tap("Tablet")
+        until("library without the interface", lambda: ready() and not get("libraryLoading"))
+        assert [d["name"] for d in get("library")] == ["Lectures", "Meeting notes", "Paper.pdf", 'Say "hi" \\ {x}'], get("library")
+        shot("13-interface-off")
+        tick('Say "hi" \\ {x}')
+        tap("Upload 1")
+        until("clean PDF sent", lambda: not get("sending") and "1 of 1 sent" in get("note"))
+        assert kitten.assets[kitten.documents[-1]["source_asset_id"]] == b"%PDF-1.5 clean"
+        count, versions = len(kitten.documents), len(kitten.versions)
+        tick("Paper.pdf")
+        tap("Upload 1")
+        until("ink not lost", lambda: not get("sending") and "failed" in get("note"))
+        assert "USB web interface" in get("note") and (len(kitten.documents), len(kitten.versions)) == (count, versions), get("note")
 
     def drawing():
         until("projects", lambda: get("page") == "projects" and ready() and get("projects"))

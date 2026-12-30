@@ -133,8 +133,11 @@ case $path in
     name=$(q name | tr -d '"\\\r\n/'); [ -n "$name" ] || deny "400 Bad Request" "name required"
     doc=$(q doc); sk_id "$doc"
     wget -q -T 120 -O "$SK_W/file" "$WEB/download/$doc/pdf" 2>/dev/null
-    [ "$(dd if="$SK_W/file" bs=1 count=4 2>/dev/null)" = "%PDF" ] ||
-        deny "502 Bad Gateway" "Could not read the PDF. Is the USB web interface on (Settings > Storage)?"
+    # only the web interface can draw handwriting into a PDF ; one without any, and with all its pages, goes as it is
+    sk_pdf() { [ "$(dd if="$SK_W/file" bs=1 count=4 2>/dev/null)" = "%PDF" ]; }
+    sk_pdf || { ls "$LIB/$doc" 2>/dev/null | grep -q '\.rm$' || grep -q '"deleted"' "$LIB/$doc.content" 2>/dev/null ||
+        cp "$LIB/$doc.pdf" "$SK_W/file" 2>/dev/null; }
+    sk_pdf || deny "502 Bad Gateway" "Handwriting can only be sent with Settings > Storage > USB web interface turned on."
     size=$(sk_size "$SK_W/file")
     [ "$size" -le 52428800 ] || deny "413 Too Large" "The file is larger than 50 MB."
     printf '{"project_id":%s,"size_bytes":%s}' "$project" "$size" > "$SK_W/req"
@@ -161,6 +164,7 @@ case $path in
         library)
             name=$(q name | tr -d '"\\\r\n/'); mkdir -p "$SK_W/in"; mv -f "$SK_W/body" "$SK_W/in/$name"
             r=$(kc-import.sh "$SK_W/in/$name" 2>&1) && json '{"ok":true}'
+            case $r in *"USB web interface"*) r="To put project files on this tablet, turn on Settings > Storage > USB web interface.";; esac
             deny "502 Bad Gateway" "$(printf '%s' "$r" | tail -n 1)";;
         *) deny "400 Bad Request" "unknown destination";;
     esac;;

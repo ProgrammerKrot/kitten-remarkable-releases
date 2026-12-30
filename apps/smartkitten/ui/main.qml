@@ -537,7 +537,7 @@ Rectangle {
                         }
                     }
                 }
-                Empty { visible: library.length === 0; title: libraryLoading ? "Reading the library..." : bad ? "The library is not available" : "This folder is empty"; hint: bad && !libraryLoading ? "Turn on Settings > Storage > USB web interface, then open this page again." : "" }
+                Empty { visible: library.length === 0; title: libraryLoading ? "Reading the library..." : bad ? "The library is not available" : "This folder is empty"; hint: bad && !libraryLoading ? "Tap Tablet to try again." : "" }
             }
 
             // ---- project files
